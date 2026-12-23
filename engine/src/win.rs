@@ -26,7 +26,11 @@ const DRIVE_REMOTE: u32 = 4;
 /// `windows::core::Error` mang HRESULT; đổi về mã Win32 gốc để so sánh được.
 fn os_err(e: windows::core::Error) -> io::Error {
     let code = e.code().0 as u32;
-    let raw = if code >> 16 == 0x8007 { code & 0xFFFF } else { code };
+    let raw = if code >> 16 == 0x8007 {
+        code & 0xFFFF
+    } else {
+        code
+    };
     io::Error::from_raw_os_error(raw as i32)
 }
 
@@ -50,7 +54,11 @@ fn extended(p: &Path) -> io::Result<Vec<u16>> {
     } else {
         (r"\\?\", 0)
     };
-    Ok(prefix.encode_utf16().chain(w[skip..].iter().copied()).chain(Some(0)).collect())
+    Ok(prefix
+        .encode_utf16()
+        .chain(w[skip..].iter().copied())
+        .chain(Some(0))
+        .collect())
 }
 
 pub struct AlignedBuf {
@@ -122,9 +130,19 @@ impl RawFile {
             flags |= FILE_FLAG_NO_BUFFERING;
         }
         // SAFETY: `path` kết thúc bằng 0 và sống tới hết lời gọi.
-        unsafe { CreateFileW(PCWSTR(path.as_ptr()), access, share, None, disposition, flags, None) }
-            .map(|h| Self(Handle(h)))
-            .map_err(os_err)
+        unsafe {
+            CreateFileW(
+                PCWSTR(path.as_ptr()),
+                access,
+                share,
+                None,
+                disposition,
+                flags,
+                None,
+            )
+        }
+        .map(|h| Self(Handle(h)))
+        .map_err(os_err)
     }
 
     pub fn open_read(p: &Path, unbuffered: bool) -> io::Result<Self> {
@@ -133,7 +151,13 @@ impl RawFile {
     }
 
     pub fn create(p: &Path, unbuffered: bool) -> io::Result<Self> {
-        Self::open(p, GENERIC_WRITE.0, FILE_SHARE_READ, CREATE_ALWAYS, unbuffered)
+        Self::open(
+            p,
+            GENERIC_WRITE.0,
+            FILE_SHARE_READ,
+            CREATE_ALWAYS,
+            unbuffered,
+        )
     }
 
     /// Đọc ít hơn `buf.len()` nghĩa là đã tới cuối file; đừng đọc tiếp,
@@ -153,7 +177,11 @@ impl RawFile {
         let mut n = 0u32;
         // SAFETY: như `read`.
         unsafe { WriteFile(self.0.0, Some(buf), Some(&mut n), None) }.map_err(os_err)?;
-        if n as usize == buf.len() { Ok(()) } else { Err(io::ErrorKind::WriteZero.into()) }
+        if n as usize == buf.len() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::WriteZero.into())
+        }
     }
 
     fn set_info<T>(&self, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> io::Result<()> {
@@ -165,11 +193,21 @@ impl RawFile {
 
     /// Giữ chỗ trên đĩa mà không đổi dung lượng nhìn thấy, để file dở không trông như đủ.
     pub fn preallocate(&self, size: u64) -> io::Result<()> {
-        self.set_info(FileAllocationInfo, &FILE_ALLOCATION_INFO { AllocationSize: size as i64 })
+        self.set_info(
+            FileAllocationInfo,
+            &FILE_ALLOCATION_INFO {
+                AllocationSize: size as i64,
+            },
+        )
     }
 
     pub fn set_len(&self, size: u64) -> io::Result<()> {
-        self.set_info(FileEndOfFileInfo, &FILE_END_OF_FILE_INFO { EndOfFile: size as i64 })
+        self.set_info(
+            FileEndOfFileInfo,
+            &FILE_END_OF_FILE_INFO {
+                EndOfFile: size as i64,
+            },
+        )
     }
 
     pub fn flush(&self) -> io::Result<()> {
@@ -178,7 +216,10 @@ impl RawFile {
     }
 
     pub fn set_times(&self, created: u64, modified: u64) -> io::Result<()> {
-        let ft = |t: u64| FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
+        let ft = |t: u64| FILETIME {
+            dwLowDateTime: t as u32,
+            dwHighDateTime: (t >> 32) as u32,
+        };
         let (c, m) = (ft(created), ft(modified));
         // SAFETY: hai con trỏ sống tới hết lời gọi.
         unsafe { SetFileTime(self.0.0, Some(&c), None, Some(&m)) }.map_err(os_err)
@@ -222,7 +263,10 @@ pub fn publish(tmp: &Path, dst: &Path, replace: bool) -> io::Result<()> {
 
 /// Lỗi khiến cả đợt không thể tiếp tục: ổ biến mất, đầy, hoặc bị khoá ghi.
 pub fn is_fatal(e: &io::Error) -> bool {
-    matches!(e.raw_os_error(), Some(19 | 21 | 39 | 55 | 112 | 433 | 1006 | 1167))
+    matches!(
+        e.raw_os_error(),
+        Some(19 | 21 | 39 | 55 | 112 | 433 | 1006 | 1167)
+    )
 }
 
 fn ioctl(h: &Handle, code: u32, input: Option<&STORAGE_PROPERTY_QUERY>) -> Option<Vec<u64>> {
@@ -283,10 +327,20 @@ fn device(root: &[u16]) -> Option<Device> {
     };
     // VOLUME_DISK_EXTENTS: số phần tử ở byte 0, mỗi phần tử 24 byte bắt đầu từ byte 8.
     let disks = ioctl(&h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, None).map_or(vec![], |b| {
-        (0..u32_at(&b, 0) as usize).map(|i| u32_at(&b, 8 + i * 24)).collect()
+        (0..u32_at(&b, 0) as usize)
+            .map(|i| u32_at(&b, 8 + i * 24))
+            .collect()
     });
-    let seek = ioctl(&h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&query(StorageDeviceSeekPenaltyProperty)));
-    let bus = ioctl(&h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&query(StorageDeviceProperty)));
+    let seek = ioctl(
+        &h,
+        IOCTL_STORAGE_QUERY_PROPERTY,
+        Some(&query(StorageDeviceSeekPenaltyProperty)),
+    );
+    let bus = ioctl(
+        &h,
+        IOCTL_STORAGE_QUERY_PROPERTY,
+        Some(&query(StorageDeviceProperty)),
+    );
     Some(Device {
         disks,
         kind: match seek {
@@ -299,8 +353,11 @@ fn device(root: &[u16]) -> Option<Device> {
 
 pub fn disk_info(p: &Path) -> io::Result<DiskInfo> {
     let abs = std::path::absolute(p)?;
-    let existing: PathBuf =
-        abs.ancestors().find(|a| a.exists()).ok_or(io::ErrorKind::NotFound)?.into();
+    let existing: PathBuf = abs
+        .ancestors()
+        .find(|a| a.exists())
+        .ok_or(io::ErrorKind::NotFound)?
+        .into();
     let path = extended(&existing)?;
     let mut root = vec![0u16; path.len() + 2];
     // SAFETY: `path` kết thúc bằng 0; `root` dài hơn `path`.

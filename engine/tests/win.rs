@@ -74,7 +74,11 @@ fn publish_failure_restores_readonly() {
     fs::write(&dst, "cu").unwrap();
     set_readonly(&dst, true);
     // share_mode(1): chỉ cho đọc, không cho xoá/đổi tên
-    let held = fs::OpenOptions::new().read(true).share_mode(1).open(&dst).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&dst)
+        .unwrap();
     assert!(win::publish(&tmp, &dst, true).is_err());
     drop(held);
     assert_eq!(fs::read(&dst).unwrap(), b"cu");

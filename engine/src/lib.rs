@@ -1,3 +1,4 @@
+pub mod copy_file;
 pub mod plan;
 pub mod scan;
 pub mod types;

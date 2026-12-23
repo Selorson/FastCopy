@@ -23,12 +23,17 @@ struct DestNames(HashMap<PathBuf, HashSet<String>>);
 
 impl DestNames {
     fn contains(&mut self, p: &Path) -> bool {
-        let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { return false };
+        let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else {
+            return false;
+        };
         self.0
             .entry(dir.to_path_buf())
             .or_insert_with(|| {
                 fs::read_dir(dir).map_or(HashSet::new(), |entries| {
-                    entries.flatten().map(|e| key(Path::new(&e.file_name()))).collect()
+                    entries
+                        .flatten()
+                        .map(|e| key(Path::new(&e.file_name())))
+                        .collect()
                 })
             })
             .contains(&key(Path::new(name)))
@@ -73,7 +78,13 @@ fn decide(
     let claimed = taken.contains(&key(&wanted));
     if !claimed {
         if !existing.contains(&wanted) {
-            return (Verdict::Copy { dst: wanted, replace: false }, false);
+            return (
+                Verdict::Copy {
+                    dst: wanted,
+                    replace: false,
+                },
+                false,
+            );
         }
         if wanted.is_dir() {
             return (Verdict::Blocked, false);
@@ -83,7 +94,13 @@ fn decide(
         }
         match policy {
             ConflictPolicy::Overwrite => {
-                return (Verdict::Copy { dst: wanted, replace: true }, true);
+                return (
+                    Verdict::Copy {
+                        dst: wanted,
+                        replace: true,
+                    },
+                    true,
+                );
             }
             ConflictPolicy::Skip => return (Verdict::SkippedConflict, true),
             ConflictPolicy::KeepBoth => {}
@@ -94,7 +111,13 @@ fn decide(
         let dst = numbered(&wanted, n);
         if !taken.contains(&key(&dst)) {
             if !existing.contains(&dst) {
-                return (Verdict::Copy { dst, replace: false }, !claimed);
+                return (
+                    Verdict::Copy {
+                        dst,
+                        replace: false,
+                    },
+                    !claimed,
+                );
             }
             if is_identical(item, &dst).unwrap_or(false) {
                 return (Verdict::Identical { dst }, false);
@@ -146,7 +169,11 @@ fn canonical(p: &Path) -> PathBuf {
             let rest = abs.strip_prefix(a).ok()?;
             let base = fs::canonicalize(a).ok()?;
             // join("") thêm dấu "\" ở cuối, làm lệch phép so sánh.
-            Some(if rest.as_os_str().is_empty() { base } else { base.join(rest) })
+            Some(if rest.as_os_str().is_empty() {
+                base
+            } else {
+                base.join(rest)
+            })
         })
         .unwrap_or(abs);
     PathBuf::from(key(&real))
@@ -157,7 +184,11 @@ fn peak_space(copies: &[PlannedCopy]) -> u64 {
     let (mut used, mut peak) = (0i128, 0i128);
     for c in copies {
         peak = peak.max(used + c.item.size as i128);
-        let old = if c.replace { fs::metadata(&c.dst).map_or(0, |m| m.len()) } else { 0 };
+        let old = if c.replace {
+            fs::metadata(&c.dst).map_or(0, |m| m.len())
+        } else {
+            0
+        };
         used += c.item.size as i128 - old as i128;
     }
     peak as u64
@@ -167,7 +198,11 @@ pub fn check(sources: &[PathBuf], dest: &Path, plan: &Plan, disk: &DiskInfo) -> 
     if sources.is_empty() {
         return Some(Problem::NoSource);
     }
-    if disk.remote || sources.iter().any(|s| win::disk_info(s).is_ok_and(|d| d.remote)) {
+    if disk.remote
+        || sources
+            .iter()
+            .any(|s| win::disk_info(s).is_ok_and(|d| d.remote))
+    {
         return Some(Problem::NetworkDrive);
     }
     let dest = canonical(dest);
@@ -183,8 +218,13 @@ pub fn check(sources: &[PathBuf], dest: &Path, plan: &Plan, disk: &DiskInfo) -> 
     if disk.fs == "FAT32"
         && let Some(c) = plan.copies.iter().find(|c| c.item.size >= FAT32_LIMIT)
     {
-        return Some(Problem::TooBigForFat32 { path: c.item.src.display().to_string() });
+        return Some(Problem::TooBigForFat32 {
+            path: c.item.src.display().to_string(),
+        });
     }
     let need = peak_space(&plan.copies);
-    (need > disk.free).then_some(Problem::NotEnoughSpace { need, free: disk.free })
+    (need > disk.free).then_some(Problem::NotEnoughSpace {
+        need,
+        free: disk.free,
+    })
 }

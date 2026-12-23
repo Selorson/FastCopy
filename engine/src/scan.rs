@@ -18,16 +18,22 @@ pub fn rel_base(source: &Path) -> PathBuf {
 }
 
 pub fn is_system_dir(name: &OsStr) -> bool {
-    ["System Volume Information", "$RECYCLE.BIN"].iter().any(|s| name.eq_ignore_ascii_case(s))
+    ["System Volume Information", "$RECYCLE.BIN"]
+        .iter()
+        .any(|s| name.eq_ignore_ascii_case(s))
 }
 
 fn is_part(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case(PART_EXT))
+    p.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(PART_EXT))
 }
 
 impl Scan {
     fn fail(&mut self, p: &Path, e: &io::Error) {
-        self.errors.push(FileError { path: p.display().to_string(), message: crate::message(e) });
+        self.errors.push(FileError {
+            path: p.display().to_string(),
+            message: crate::message(e),
+        });
     }
 
     fn add(&mut self, src: PathBuf, rel: PathBuf, kind: FileType, meta: io::Result<Metadata>) {

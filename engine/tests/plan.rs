@@ -38,11 +38,19 @@ impl T {
 }
 
 fn set_mtime(p: &Path, t: SystemTime) {
-    fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(p)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
 }
 
 fn names(p: &Plan) -> Vec<String> {
-    p.copies.iter().map(|c| c.dst.file_name().unwrap().to_string_lossy().into_owned()).collect()
+    p.copies
+        .iter()
+        .map(|c| c.dst.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
 }
 
 fn disk(free: u64, fs: &str) -> DiskInfo {
@@ -152,7 +160,10 @@ fn conflict_policies() {
     assert_eq!(names(&p), ["x (2).jpg"]);
 
     let p = t.plan(&["x.jpg"], ConflictPolicy::Skip);
-    assert_eq!((p.copies.len(), p.conflicts, p.skipped_conflicts), (0, 1, 1));
+    assert_eq!(
+        (p.copies.len(), p.conflicts, p.skipped_conflicts),
+        (0, 1, 1)
+    );
 }
 
 #[test]
@@ -203,14 +214,20 @@ fn check_blocks() {
     assert_eq!(inside("src2"), None);
     assert_eq!(check(&src, &t.root, &p, &ntfs), Some(Problem::SameFolder));
 
-    let net = DiskInfo { remote: true, ..ntfs.clone() };
+    let net = DiskInfo {
+        remote: true,
+        ..ntfs.clone()
+    };
     assert_eq!(check(&src, &t.dst(), &p, &net), Some(Problem::NetworkDrive));
     assert_eq!(
         check(&src, &t.dst(), &p, &disk(3, "NTFS")),
         Some(Problem::NotEnoughSpace { need: 4, free: 3 })
     );
 
-    let big = |size| Plan { copies: vec![copy_of(size, "d".into(), false)], ..Default::default() };
+    let big = |size| Plan {
+        copies: vec![copy_of(size, "d".into(), false)],
+        ..Default::default()
+    };
     let fat = disk(u64::MAX, "FAT32");
     assert!(matches!(
         check(&src, &t.dst(), &big(4_294_967_296), &fat),
@@ -225,11 +242,17 @@ fn overwrite_space_counts_old_file() {
     t.write(r"src\a.txt", "1");
     let old = "x".repeat(80);
     let (a, b) = (t.write(r"dst\a", &old), t.write(r"dst\b", &old));
-    let p = Plan { copies: vec![copy_of(90, a, true), copy_of(90, b, true)], ..Default::default() };
+    let p = Plan {
+        copies: vec![copy_of(90, a, true), copy_of(90, b, true)],
+        ..Default::default()
+    };
     let src = [t.root.join("src")];
     assert_eq!(check(&src, &t.dst(), &p, &disk(100, "NTFS")), None);
     assert_eq!(
         check(&src, &t.dst(), &p, &disk(99, "NTFS")),
-        Some(Problem::NotEnoughSpace { need: 100, free: 99 })
+        Some(Problem::NotEnoughSpace {
+            need: 100,
+            free: 99
+        })
     );
 }
