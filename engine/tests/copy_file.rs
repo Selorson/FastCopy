@@ -115,7 +115,7 @@ fn roundtrip_sizes() {
             assert_eq!(s.last_write_time(), d.last_write_time(), "{t:?} {size}");
             assert_eq!(s.creation_time(), d.creation_time(), "{t:?} {size}");
             assert!(d.permissions().readonly());
-            assert_eq!(c.dest_files(), [c.p.dst.clone()]);
+            assert_eq!(c.dest_files(), std::slice::from_ref(&c.p.dst));
 
             #[allow(clippy::permissions_set_readonly_false)]
             perm.set_readonly(false);
@@ -277,5 +277,5 @@ fn readonly_leftover_temp_is_replaced() {
     perm.set_readonly(true);
     fs::set_permissions(&tmp, perm).unwrap();
     c.run(Transfer::Parallel, None).unwrap();
-    assert_eq!(c.dest_files(), [c.p.dst.clone()]);
+    assert_eq!(c.dest_files(), std::slice::from_ref(&c.p.dst));
 }

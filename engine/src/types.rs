@@ -87,3 +87,103 @@ pub enum Problem {
     NotEnoughSpace { need: u64, free: u64 },
     TooBigForFat32 { path: String },
 }
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Options {
+    pub verify: bool,
+    pub conflict: ConflictPolicy,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    pub files: u64,
+    pub bytes: u64,
+    pub identical: u64,
+    pub conflicts: u64,
+    pub ignored: u64,
+    /// Câu giải thích vì sao chưa chép được.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    /// Khi bật kiểm tra, mỗi byte được tính hai lần: ghi và đọc lại.
+    pub work_done: u64,
+    pub work_total: u64,
+    pub files_done: u64,
+    pub files_total: u64,
+    pub bytes_per_sec: u64,
+    pub current: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Status {
+    Done,
+    Cancelled,
+    Stopped { reason: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub status: Status,
+    pub copied: u64,
+    pub bytes: u64,
+    pub identical: u64,
+    pub skipped_conflicts: u64,
+    pub ignored: Vec<String>,
+    pub errors: Vec<FileError>,
+    pub verified: bool,
+    pub eject_hint: bool,
+    pub elapsed_ms: u64,
+}
+
+fn human(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let (mut x, mut i) = (n as f64, 0);
+    while x >= 1024.0 && i + 1 < UNITS.len() {
+        x /= 1024.0;
+        i += 1;
+    }
+    let digits = usize::from(i > 0 && x < 100.0);
+    let text = format!("{x:.digits$}");
+    format!(
+        "{} {}",
+        text.trim_end_matches(".0").replace('.', ","),
+        UNITS[i]
+    )
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::NoSource => write!(f, "Chưa chọn nguồn."),
+            Self::DestInsideSource => {
+                write!(f, "Thư mục đích đang nằm trong nguồn. Hãy chọn đích khác.")
+            }
+            Self::SameFolder => write!(f, "Nguồn đã nằm sẵn trong thư mục đích này."),
+            Self::NetworkDrive => {
+                write!(
+                    f,
+                    "App chưa hỗ trợ ổ mạng. Hãy chọn ổ gắn trực tiếp vào máy."
+                )
+            }
+            Self::NotEnoughSpace { need, free } => write!(
+                f,
+                "Ổ đích không đủ chỗ: cần {}, còn trống {}.",
+                human(*need),
+                human(*free)
+            ),
+            Self::TooBigForFat32 { path } => {
+                write!(
+                    f,
+                    "Ổ đích dùng FAT32 nên không chứa được file từ 4 GB: {path}"
+                )
+            }
+        }
+    }
+}

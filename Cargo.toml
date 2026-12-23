@@ -5,3 +5,6 @@ members = ["engine"]
 [profile.release]
 lto = "thin"
 strip = true
+
+[profile.dev.package."*"]
+opt-level = 3
