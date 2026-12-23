@@ -21,7 +21,7 @@ const info = (path: string): PathInfo => ({
 });
 const preview: Preview = {
   files: 12480, bytes: 58.4e9, identical: 312, conflicts: view === "conflict" ? 24 : 0,
-  ignored: 0, problem: null,
+  ignored: 0, errors: 0, problem: null,
 };
 const report: Report = {
   status: view === "stopped"

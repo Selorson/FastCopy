@@ -31,7 +31,7 @@ fn is_part(p: &Path) -> bool {
 impl Scan {
     fn fail(&mut self, p: &Path, e: &io::Error) {
         self.errors.push(FileError {
-            path: p.display().to_string(),
+            path: crate::show(p),
             message: crate::message(e),
         });
     }
@@ -39,7 +39,7 @@ impl Scan {
     fn add(&mut self, src: PathBuf, rel: PathBuf, kind: FileType, meta: io::Result<Metadata>) {
         // is_symlink gồm cả junction; file OneDrive chưa tải về không phải link nên vẫn được chép.
         if kind.is_symlink() || (kind.is_file() && is_part(&src)) {
-            self.ignored.push(src.display().to_string());
+            self.ignored.push(crate::show(&src));
             return;
         }
         match meta {
@@ -95,6 +95,12 @@ pub fn scan(sources: &[PathBuf]) -> Scan {
     for source in sources {
         match fs::symlink_metadata(source) {
             Ok(m) if m.is_dir() => out.walk(source, rel_base(source)),
+            Ok(m) if m.is_symlink() => out.errors.push(FileError {
+                path: crate::show(source),
+                message:
+                    "Đây là lối tắt (link) tới nơi khác. Hãy chọn chính thư mục hoặc file gốc."
+                        .into(),
+            }),
             Ok(m) => out.add(source.clone(), rel_base(source), m.file_type(), Ok(m)),
             Err(e) => out.fail(source, &e),
         }

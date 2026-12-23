@@ -256,3 +256,16 @@ fn overwrite_space_counts_old_file() {
         })
     );
 }
+
+#[test]
+fn file_link_in_destination_is_not_identical() {
+    let t = setup();
+    let src = t.write("x.jpg", "abc");
+    // Tạo symlink cần quyền; máy không cho thì không kiểm tra được trường hợp này.
+    if std::os::windows::fs::symlink_file(&src, t.dst().join("x.jpg")).is_err() {
+        eprintln!("BỎ QUA: không có quyền tạo symlink");
+        return;
+    }
+    let p = t.plan(&["x.jpg"], ConflictPolicy::KeepBoth);
+    assert_eq!((p.identical, p.copies.len()), (0, 1));
+}

@@ -12,7 +12,7 @@ const info = (path: string, isDir = true): PathInfo => ({
   },
 });
 const preview = (over: Partial<Preview> = {}): Preview => ({
-  files: 3, bytes: 3000, identical: 0, conflicts: 0, ignored: 0, problem: null, ...over,
+  files: 3, bytes: 3000, identical: 0, conflicts: 0, ignored: 0, errors: 0, problem: null, ...over,
 });
 const report: Report = {
   status: { kind: "done" }, copied: 3, bytes: 3000, identical: 0, skippedConflicts: 0,
@@ -144,4 +144,47 @@ test("chép tiếp xoá nguồn, giữ đích", async () => {
   await job.begin();
   job.reset();
   expect([job.view, job.sources.length, job.dest?.path]).toEqual(["pick", 0, "F:\\Backup"]);
+});
+
+/** Trả lời path_info chậm cho tới khi gọi hàm được trả về. */
+function slow(path: string) {
+  let finish!: () => void;
+  const gate = new Promise<void>((r) => (finish = r));
+  answer.path_info = async (a) => {
+    if (a.path === path) await gate;
+    return info(a.path);
+  };
+  return finish;
+}
+
+test("bấm Bắt đầu khi đang thêm nguồn thì đợi đủ nguồn", async () => {
+  const finish = slow("H:\\Chậm");
+  const adding = job.addSources(["D:\\Nhạc", "H:\\Chậm"]);
+  expect(job.scanning).toBe(true);
+  const started = job.begin();
+  await new Promise((r) => setTimeout(r));
+  expect(starts()).toHaveLength(0);
+  finish();
+  await Promise.all([adding, started]);
+  expect(starts()[0].args.sources).toEqual(["D:\\Ảnh", "D:\\Nhạc", "H:\\Chậm"]);
+});
+
+test("bấm Bắt đầu khi đang đổi đích thì chép vào đích mới", async () => {
+  const finish = slow("H:\\Mới");
+  const changing = job.setDest("H:\\Mới");
+  const started = job.begin();
+  finish();
+  await Promise.all([changing, started]);
+  expect(starts()[0].args.dest).toBe("H:\\Mới");
+});
+
+test("nguồn đang thêm bị lỗi thì không tự chép phần còn lại", async () => {
+  answer.path_info = () => {
+    throw "Ổ đĩa đã bị ngắt kết nối.";
+  };
+  void job.addSources(["H:\\Mất"]);
+  await job.begin();
+  expect(starts()).toHaveLength(0);
+  expect([job.view, job.scanning]).toEqual(["pick", false]);
+  expect(job.error).toContain("Ổ đĩa đã bị ngắt kết nối.");
 });

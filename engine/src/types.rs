@@ -82,6 +82,7 @@ pub struct Plan {
 pub enum Problem {
     NoSource,
     DestInsideSource,
+    WouldTouchSource { path: String },
     SameFolder,
     NetworkDrive,
     NotEnoughSpace { need: u64, free: u64 },
@@ -103,6 +104,8 @@ pub struct Preview {
     pub identical: u64,
     pub conflicts: u64,
     pub ignored: u64,
+    /// Số mục chắc chắn không chép được (không đọc được, link…).
+    pub errors: u64,
     /// Câu giải thích vì sao chưa chép được.
     pub problem: Option<String>,
 }
@@ -165,6 +168,10 @@ impl std::fmt::Display for Problem {
             Self::DestInsideSource => {
                 write!(f, "Thư mục đích đang nằm trong nguồn. Hãy chọn đích khác.")
             }
+            Self::WouldTouchSource { path } => write!(
+                f,
+                "Chép vào đây sẽ ghi vào chính nguồn, vì {path} vừa là nguồn vừa là nơi nhận. Hãy chọn đích khác."
+            ),
             Self::SameFolder => write!(f, "Nguồn đã nằm sẵn trong thư mục đích này."),
             Self::NetworkDrive => {
                 write!(

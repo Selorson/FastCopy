@@ -50,7 +50,7 @@ Phong cách: font Segoe UI Variable, một màu nhấn xanh ngọc, nền trung 
 
 ## Luồng chạy
 
-1. **Quét nguồn**: đếm file, tổng dung lượng. Dừng trước khi ghi nếu: đích nằm trong nguồn, đích trùng nguồn, thiếu chỗ trống, ổ mạng, hoặc file từ 4 GB trở lên mà đích là FAT32.
+1. **Quét nguồn**: đếm file, tổng dung lượng. Dừng trước khi ghi nếu: đích nằm trong nguồn, đích trùng nguồn, có thư mục nào sắp ghi lại nằm trong nguồn (ví dụ chép `T\Anh\Anh` vào `T` khi bên trong còn một `Anh`, hoặc thư mục đích là junction trỏ về nguồn), thiếu chỗ trống, ổ mạng, hoặc file từ 4 GB trở lên mà đích là FAT32.
    Thư mục nguồn `H:\Anh` thành `Đích\Anh`. Kéo cả ổ `H:\` thì nội dung vào thẳng thư mục đích, bỏ `System Volume Information` và `$RECYCLE.BIN`. File `*.fcpart` là file dở của app nên bỏ qua, có ghi trong báo cáo.
 2. **So với đích**: cùng dung lượng và cùng giờ sửa (lệch tối đa 2 giây vì FAT/exFAT) thì bỏ qua. Trùng tên mà khác thì hỏi **một lần** cho cả đợt: ghi đè / giữ cả hai / bỏ qua. Mặc định: giữ cả hai (thêm ` (2)`, ` (3)`…). Nếu bản đánh số đã có và giống nguồn thì bỏ qua, nên chạy lại không đẻ thêm bản.
    Hai nguồn trong cùng đợt trùng tên nhau thì luôn giữ cả hai, không bao giờ đè lên nhau.
@@ -106,7 +106,7 @@ Tắt kiểm tra chỉ bỏ bước 4.
 ## Giới hạn đã biết
 
 - Không chép quyền NTFS (ACL) và alternate data stream.
-- Symlink và junction: bỏ qua, có ghi trong báo cáo.
+- Symlink và junction nằm trong nguồn: bỏ qua, có ghi trong báo cáo. Chọn thẳng một link làm nguồn thì báo lỗi.
 - Không chép tiếp từ giữa file.
 - Trên NTFS, mất điện giữa đợt có thể khiến vài file vừa xong quay lại thành `.fcpart`; chạy lại sẽ chép tiếp. App chỉ báo xong sau lần ép xuống đĩa cuối đợt.
 - Đọc lại từ đĩa bỏ qua cache của Windows, nhưng không bỏ qua được bộ đệm nằm trong chính ổ đĩa.

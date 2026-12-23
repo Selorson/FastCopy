@@ -43,7 +43,8 @@ impl DestNames {
 /// Đọc lại cả hai đầu từ file thật: số liệu khi liệt kê thư mục có thể đã cũ,
 /// mà kết luận "giống" sai thì file sẽ không được chép.
 fn is_identical(item: &Item, dst: &Path) -> io::Result<bool> {
-    let (s, d) = (fs::metadata(&item.src)?, fs::metadata(dst)?);
+    // symlink_metadata: link ở đích trỏ về nguồn không phải là một bản sao.
+    let (s, d) = (fs::metadata(&item.src)?, fs::symlink_metadata(dst)?);
     Ok(d.is_file()
         && s.len() == d.len()
         && s.last_write_time().abs_diff(d.last_write_time()) <= TIME_SLACK)
@@ -152,7 +153,7 @@ pub fn plan(scan: Scan, dest: &Path, policy: ConflictPolicy) -> Plan {
             }
             Verdict::SkippedConflict => out.skipped_conflicts += 1,
             Verdict::Blocked => out.errors.push(FileError {
-                path: item.src.display().to_string(),
+                path: crate::show(&item.src),
                 message: "Ở đích đã có thư mục trùng tên với file này.".into(),
             }),
         }
@@ -205,21 +206,40 @@ pub fn check(sources: &[PathBuf], dest: &Path, plan: &Plan, disk: &DiskInfo) -> 
     {
         return Some(Problem::NetworkDrive);
     }
-    let dest = canonical(dest);
-    for source in sources.iter().map(|s| canonical(s)) {
+    let real_dest = canonical(dest);
+    let real_sources: Vec<_> = sources.iter().map(|s| (canonical(s), s.is_dir())).collect();
+    for (source, _) in &real_sources {
         // starts_with so theo từng thành phần: "H:\Anh2" không nằm trong "H:\Anh".
-        if dest.starts_with(&source) {
+        if real_dest.starts_with(source) {
             return Some(Problem::DestInsideSource);
         }
-        if source.parent() == Some(&dest) {
+        if source.parent() == Some(&real_dest) {
             return Some(Problem::SameFolder);
+        }
+    }
+    // Đích nằm ngoài nguồn vẫn chưa đủ: chép "T\Anh\Anh" vào "T" sẽ ghi vào "T\Anh", và nếu bên trong
+    // còn một "Anh" nữa thì ghi thẳng vào nguồn. Thư mục chưa tồn tại không thể nằm trong nguồn.
+    for dir in plan.dirs.iter().filter(|d| d.exists()) {
+        let real = canonical(dir);
+        let touches = |(source, is_dir): &(PathBuf, bool)| {
+            // Nguồn là file lẻ: chặn cả thư mục chứa nó, rộng hơn mức cần nhưng chắc chắn.
+            if *is_dir {
+                real.starts_with(source)
+            } else {
+                source.parent() == Some(&real)
+            }
+        };
+        if real_sources.iter().any(touches) {
+            return Some(Problem::WouldTouchSource {
+                path: crate::show(dir),
+            });
         }
     }
     if disk.fs == "FAT32"
         && let Some(c) = plan.copies.iter().find(|c| c.item.size >= FAT32_LIMIT)
     {
         return Some(Problem::TooBigForFat32 {
-            path: c.item.src.display().to_string(),
+            path: crate::show(&c.item.src),
         });
     }
     let need = peak_space(&plan.copies);

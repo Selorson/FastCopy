@@ -7,7 +7,7 @@
   import PathCard from "./components/PathCard.svelte";
   import Result from "./components/Result.svelte";
   import Running from "./components/Running.svelte";
-  import { bytes, count } from "./lib/format";
+  import { describe } from "./lib/format";
   import { JobStore, type View } from "./lib/job.svelte";
 
   let { job = new JobStore() }: { job?: JobStore } = $props();
@@ -17,13 +17,9 @@
   let askClose = $state(false);
   let leaving = $state(false);
 
-  const summary = $derived.by(() => {
-    if (job.scanning) return "Đang quét…";
-    const p = job.preview;
-    if (!p) return "";
-    const have = p.identical ? ` ${count(p.identical)} file đã có sẵn ở đích.` : "";
-    return p.files ? `Sẽ chép ${count(p.files)} file, ${bytes(p.bytes)}.${have}` : `Không có gì mới.${have}`;
-  });
+  const summary = $derived(
+    job.scanning ? "Đang quét…" : job.preview ? describe(job.preview) : "",
+  );
 
   const spoken: Record<View, string> = {
     pick: "",
@@ -90,11 +86,18 @@
     if (picked) await job.setDest(picked);
   }
 
+  // Tải lại trang làm mất đợt đang chép; menu chuột phải của WebView cũng có nút này.
+  function blockReload(e: KeyboardEvent) {
+    if (e.key === "F5" || (e.ctrlKey && e.key.toLowerCase() === "r")) e.preventDefault();
+  }
+
   function leave() {
     leaving = true;
     void job.cancel();
   }
 </script>
+
+<svelte:window oncontextmenu={(e) => e.preventDefault()} onkeydown={blockReload} />
 
 <main>
   <p class="sr-only" aria-live="polite">{spoken[job.view]}</p>

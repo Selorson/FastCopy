@@ -25,6 +25,7 @@ export interface Preview {
   identical: number;
   conflicts: number;
   ignored: number;
+  errors: number;
   problem: string | null;
 }
 

@@ -250,3 +250,155 @@ fn size_boundaries_roundtrip() {
     );
     assert_same_tree(&t.src(), &t.dst().join("Nguồn"));
 }
+
+fn put(p: PathBuf, content: &str) -> PathBuf {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(&p, content).unwrap();
+    p
+}
+
+fn junction(link: &Path, target: &Path) {
+    let ok = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(ok.status.success());
+}
+
+fn go(sources: &[PathBuf], dst: &Path, conflict: ConflictPolicy) -> Report {
+    let opt = Options {
+        verify: true,
+        conflict,
+    };
+    run(sources, dst, &opt, &AtomicBool::new(false), &|_| {})
+}
+
+fn assert_refused(r: &Report) {
+    let Status::Stopped { reason } = &r.status else {
+        panic!("phải bị chặn: {r:?}")
+    };
+    assert!(reason.contains("ghi vào chính nguồn"), "{reason}");
+    assert_eq!((r.copied, r.identical), (0, 0));
+}
+
+#[test]
+fn never_writes_into_source_with_same_nested_name() {
+    for policy in [ConflictPolicy::Overwrite, ConflictPolicy::KeepBoth] {
+        let t = T::new();
+        let root = t.dir.path().join("T");
+        let photo = put(root.join(r"Anh\Anh\a.jpg"), "bức ảnh duy nhất");
+        put(root.join(r"Anh\Anh\Anh\a.jpg"), "khác");
+        assert_refused(&go(&[root.join(r"Anh\Anh")], &root, policy));
+        assert_eq!(fs::read_to_string(photo).unwrap(), "bức ảnh duy nhất");
+        assert_eq!(files(&root).len(), 2);
+    }
+}
+
+#[test]
+fn never_writes_into_another_source() {
+    let t = T::new();
+    let (usb, bk) = (t.dir.path().join("usb"), t.dir.path().join("bk"));
+    put(usb.join(r"Anh\sub\a.jpg"), "từ usb");
+    let folder = put(bk.join(r"Anh\sub\a.jpg"), "bản gốc");
+    let sources = [usb.join("Anh"), bk.join(r"Anh\sub")];
+    assert_refused(&go(&sources, &bk, ConflictPolicy::Overwrite));
+    // Nguồn thứ hai là một file lẻ.
+    let sources = [usb.join("Anh"), folder.clone()];
+    assert_refused(&go(&sources, &bk, ConflictPolicy::Overwrite));
+    assert_eq!(fs::read_to_string(folder).unwrap(), "bản gốc");
+}
+
+#[test]
+fn link_back_to_source_is_not_a_backup() {
+    let t = T::new();
+    put(t.src().join("a.jpg"), "1");
+    fs::create_dir(t.dst()).unwrap();
+    junction(&t.dst().join("Nguồn"), &t.src());
+    assert_refused(&t.run());
+}
+
+#[test]
+fn sibling_under_destination_is_still_allowed() {
+    let t = T::new();
+    let root = t.dir.path().join("T");
+    put(root.join(r"Anh\Anh\a.jpg"), "1");
+    let r = go(&[root.join(r"Anh\Anh")], &root, ConflictPolicy::KeepBoth);
+    assert_eq!((r.status, r.copied, r.errors.len()), (Status::Done, 1, 0));
+    assert!(root.join(r"Anh\a.jpg").exists());
+}
+
+#[test]
+fn picked_link_is_an_error_not_a_success() {
+    let t = T::new();
+    put(t.src().join("a.jpg"), "1");
+    let link = t.dir.path().join("lối tắt");
+    junction(&link, &t.src());
+    assert_eq!(prepare(std::slice::from_ref(&link), &t.dst()).errors, 1);
+    let r = go(&[link], &t.dst(), ConflictPolicy::KeepBoth);
+    assert_eq!((r.copied, r.errors.len()), (0, 1));
+    assert!(r.errors[0].message.contains("lối tắt"), "{r:?}");
+}
+
+#[test]
+fn works_where_only_folders_may_be_created() {
+    let t = T::new();
+    put(t.src().join("a.jpg"), "1");
+    fs::create_dir(t.dst()).unwrap();
+    // Giống gốc ổ C: với người dùng thường: tạo được thư mục, không tạo được file.
+    let ok = std::process::Command::new("icacls")
+        .arg(t.dst())
+        .args(["/deny", "*S-1-1-0:(WD)"])
+        .output()
+        .unwrap();
+    assert!(ok.status.success());
+    let r = t.run();
+    assert_eq!((r.status, r.copied, r.errors.len()), (Status::Done, 1, 0));
+}
+
+#[test]
+fn trailing_dot_and_space_survive() {
+    let t = T::new();
+    let raw = |p: PathBuf| PathBuf::from(format!(r"\\?\{}", p.display()));
+    fs::create_dir(t.src().join("a")).unwrap();
+    for name in [r"a.\lost.txt", r"Anh \x.txt", "tail.", "cách "] {
+        put(raw(t.src()).join(name), name);
+    }
+    let r = t.run();
+    assert_eq!((r.status, r.copied, r.errors.len()), (Status::Done, 4, 0));
+    for name in [r"a.\lost.txt", r"Anh \x.txt", "tail.", "cách "] {
+        let copied = fs::read_to_string(raw(t.dst()).join("Nguồn").join(name));
+        assert_eq!(copied.unwrap(), name);
+    }
+    // Chính thư mục được chọn có dấu cách ở cuối tên.
+    let picked = t.src().join("Anh ");
+    let r = go(&[picked], &t.dst(), ConflictPolicy::KeepBoth);
+    assert_eq!((r.copied, r.errors.len()), (1, 0), "{:?}", r.errors);
+}
+
+#[test]
+fn messages_show_plain_paths_and_plain_words() {
+    let t = T::new();
+    let locked = put(t.src().join("a.txt"), "1");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&locked)
+        .unwrap();
+    let r = t.run();
+    drop(held);
+    assert_eq!(r.errors[0].path, locked.display().to_string());
+
+    let free = ('A'..='Z')
+        .rev()
+        .find(|c| !Path::new(&format!("{c}:\\")).exists())
+        .unwrap();
+    let gone = prepare(&[t.src()], Path::new(&format!("{free}:\\Backup")));
+    assert_eq!(gone.problem.unwrap(), "Ổ đĩa đã bị ngắt kết nối.");
+    let taken = std::io::Error::from_raw_os_error(183);
+    assert_eq!(
+        engine::message(&taken),
+        "Ở đích vừa có file trùng tên. Hãy chạy lại."
+    );
+}

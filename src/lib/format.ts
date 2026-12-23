@@ -1,4 +1,4 @@
-import type { DiskInfo, Report } from "./api";
+import type { DiskInfo, Preview, Report } from "./api";
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
 
@@ -41,6 +41,20 @@ export function diskLine(d: DiskInfo): string {
   return [d.label, kind, `còn ${bytes(d.free)}`].filter(Boolean).join(" · ");
 }
 
+export function describe(p: Preview): string {
+  const main = p.files
+    ? `Sẽ chép ${count(p.files)} file, ${bytes(p.bytes)}.`
+    : !p.errors && !p.ignored && "Không có gì mới.";
+  return [
+    main,
+    p.identical && `${count(p.identical)} file đã có sẵn ở đích.`,
+    p.ignored && `${count(p.ignored)} mục bị bỏ qua.`,
+    p.errors && `Có ${count(p.errors)} mục không chép được.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 export type Tone = "ok" | "warn" | "bad";
 
 export function conclude(r: Report): [Tone, string] {
@@ -50,6 +64,8 @@ export function conclude(r: Report): [Tone, string] {
     return ["warn", r.copied ? `Đã huỷ. ${files} chép xong trước đó vẫn còn ở đích.` : "Đã huỷ."];
   if (r.errors.length)
     return ["bad", `Có ${count(r.errors.length)} lỗi. Đã chép xong ${files}.`];
+  if (!r.copied && r.ignored.length)
+    return ["warn", `Không chép file nào. Có ${count(r.ignored.length)} mục bị bỏ qua.`];
   if (!r.copied) return ["ok", "Không có gì mới để chép."];
   return [
     "ok",

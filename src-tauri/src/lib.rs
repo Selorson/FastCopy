@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tauri::{State, async_runtime::spawn_blocking, ipc::Channel};
+use tauri::{Manager, State, async_runtime::spawn_blocking, ipc::Channel, webview::PageLoadEvent};
 
 #[derive(Default)]
 struct Job(Mutex<Option<Arc<AtomicBool>>>);
@@ -20,6 +20,12 @@ impl Job {
             return Err("Đang chép, hãy đợi hoặc bấm Huỷ.".into());
         }
         Ok(running.insert(Arc::default()).clone())
+    }
+
+    fn cancel(&self) {
+        if let Some(flag) = &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+            flag.store(true, Ordering::Relaxed);
+        }
     }
 
     fn end(&self) {
@@ -44,9 +50,9 @@ fn paths(list: Vec<String>) -> Vec<PathBuf> {
 #[tauri::command]
 async fn path_info(path: String) -> Result<PathInfo, String> {
     spawn_blocking(move || {
-        let p = Path::new(&path);
-        let is_dir = std::fs::metadata(p).map_err(|e| message(&e))?.is_dir();
-        let disk = win::disk_info(p).map_err(|e| message(&e))?;
+        let p = win::verbatim(Path::new(&path)).map_err(|e| message(&e))?;
+        let is_dir = std::fs::metadata(&p).map_err(|e| message(&e))?.is_dir();
+        let disk = win::disk_info(&p).map_err(|e| message(&e))?;
         Ok(PathInfo { is_dir, disk, path })
     })
     .await
@@ -82,15 +88,19 @@ async fn start(
 
 #[tauri::command]
 fn cancel(state: State<'_, Job>) {
-    if let Some(flag) = &*state.0.lock().unwrap_or_else(PoisonError::into_inner) {
-        flag.store(true, Ordering::Relaxed);
-    }
+    state.cancel();
 }
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Job::default())
+        // Trang bị tải lại thì giao diện không còn biết đợt đang chép, nên phải dừng đợt đó.
+        .on_page_load(|webview, load| {
+            if load.event() == PageLoadEvent::Started {
+                webview.state::<Job>().cancel();
+            }
+        })
         .invoke_handler(tauri::generate_handler![path_info, prepare, start, cancel])
         .run(tauri::generate_context!())
         .expect("không mở được cửa sổ");

@@ -8,18 +8,43 @@ export class JobStore {
   sources = $state.raw<PathInfo[]>([]);
   dest = $state.raw<PathInfo | null>(null);
   verify = $state(true);
-  scanning = $state(false);
+  #preparing = $state(false);
+  /** Số lần thêm nguồn, đổi đích chưa xong; ổ đang ngủ có thể mất vài giây. */
+  #pending = $state(0);
   cancelling = $state(false);
   preview = $state.raw<Preview | null>(null);
   progress = $state.raw<Progress | null>(null);
   report = $state.raw<Report | null>(null);
   error = $state<string | null>(null);
 
+  #changes = new Set<Promise<void>>();
   #scan = 0;
   #busy = false;
   #policy: ConflictPolicy = "keepBoth";
 
-  async addSources(paths: string[]) {
+  get scanning() {
+    return this.#preparing || this.#pending > 0;
+  }
+
+  addSources(paths: string[]) {
+    return this.#change(() => this.#addSources(paths));
+  }
+
+  setDest(path: string) {
+    return this.#change(() => this.#setDest(path));
+  }
+
+  async #change(work: () => Promise<void>) {
+    this.#pending++;
+    const done = work().finally(() => {
+      this.#pending--;
+      this.#changes.delete(done);
+    });
+    this.#changes.add(done);
+    return done;
+  }
+
+  async #addSources(paths: string[]) {
     const failed: string[] = [];
     for (const path of paths) {
       try {
@@ -39,7 +64,7 @@ export class JobStore {
     void this.refresh();
   }
 
-  async setDest(path: string) {
+  async #setDest(path: string) {
     try {
       const info = await api.pathInfo(path);
       if (!info.isDir) {
@@ -59,8 +84,8 @@ export class JobStore {
     const id = ++this.#scan;
     this.preview = null;
     this.error = null;
-    this.scanning = this.sources.length > 0 && this.dest !== null;
-    if (!this.scanning) return;
+    this.#preparing = this.sources.length > 0 && this.dest !== null;
+    if (!this.#preparing) return;
     try {
       const p = await api.prepare(this.#paths(), this.dest!.path);
       if (id !== this.#scan) return;
@@ -69,12 +94,13 @@ export class JobStore {
     } catch (e) {
       if (id === this.#scan) this.error = String(e);
     } finally {
-      if (id === this.#scan) this.scanning = false;
+      if (id === this.#scan) this.#preparing = false;
     }
   }
 
   begin() {
     return this.#once(async () => {
+      if (!(await this.#settled())) return;
       if (!this.sources.length) {
         this.error = "Hãy chọn file hoặc thư mục cần chép.";
         return;
@@ -84,11 +110,21 @@ export class JobStore {
         return;
       }
       await this.refresh();
+      if (!(await this.#settled())) return;
       const preview = this.preview as Preview | null;
       if (!preview) return;
       if (preview.conflicts) this.view = "conflict";
       else await this.#run("keepBoth");
     });
+  }
+
+  /** Đợi mọi thay đổi nguồn, đích xong; `false` nếu có cái bị lỗi, để người dùng xem lại. */
+  async #settled() {
+    while (this.#changes.size) {
+      await Promise.all(this.#changes);
+      if (this.error) return false;
+    }
+    return true;
   }
 
   choose(policy: ConflictPolicy) {

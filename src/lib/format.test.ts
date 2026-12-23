@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import type { Report } from "./api";
-import { bytes, conclude, eta, middle } from "./format";
+import type { Preview, Report } from "./api";
+import { bytes, conclude, describe, eta, middle } from "./format";
 
 test("dung lượng", () => {
   expect(bytes(0)).toBe("0 B");
@@ -48,4 +48,18 @@ test("câu kết luận không nói quá sự thật", () => {
   ]);
   const reason = "Ổ đích đã bị ngắt kết nối.";
   expect(conclude(report({ status: { kind: "stopped", reason } }))).toEqual(["bad", reason]);
+});
+
+test("không chép được gì thì không báo như đã xong", () => {
+  expect(conclude(report({ copied: 0, ignored: ["D:\\a"] }))).toEqual([
+    "warn", "Không chép file nào. Có 1 mục bị bỏ qua.",
+  ]);
+  const preview: Preview = {
+    files: 0, bytes: 0, identical: 0, conflicts: 0, ignored: 0, errors: 0, problem: null,
+  };
+  expect(describe(preview)).toBe("Không có gì mới.");
+  expect(describe({ ...preview, errors: 2 })).toBe("Có 2 mục không chép được.");
+  expect(describe({ ...preview, files: 3, bytes: 2048, identical: 1, ignored: 4 })).toBe(
+    "Sẽ chép 3 file, 2 KB. 1 file đã có sẵn ở đích. 4 mục bị bỏ qua.",
+  );
 });

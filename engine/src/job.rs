@@ -57,14 +57,25 @@ fn make_plan(
     }
 }
 
+/// Mọi đường dẫn suy ra sau đó đều giữ nguyên dạng `\\?\` này.
+fn verbatim(sources: &[PathBuf], dest: &Path) -> Result<(Vec<PathBuf>, PathBuf), String> {
+    let sources: std::io::Result<Vec<_>> = sources.iter().map(|s| win::verbatim(s)).collect();
+    sources
+        .and_then(|s| Ok((s, win::verbatim(dest)?)))
+        .map_err(|e| message(&e))
+}
+
 pub fn prepare(sources: &[PathBuf], dest: &Path) -> Preview {
-    match make_plan(sources, dest, ConflictPolicy::KeepBoth) {
+    let planned = verbatim(sources, dest)
+        .and_then(|(sources, dest)| make_plan(&sources, &dest, ConflictPolicy::KeepBoth));
+    match planned {
         Ok((p, _)) => Preview {
             files: p.copies.len() as u64,
             bytes: p.bytes,
             identical: p.identical,
             conflicts: p.conflicts,
             ignored: p.ignored.len() as u64,
+            errors: p.errors.len() as u64,
             problem: None,
         },
         Err(reason) => Preview {
@@ -98,6 +109,8 @@ struct Job<'a> {
 struct Outcome {
     copied: u64,
     bytes: u64,
+    /// Thư mục chắc chắn tạo được file, để `finish` dùng.
+    last_dir: Option<PathBuf>,
     errors: Vec<FileError>,
     cancelled: bool,
     fatal: Option<String>,
@@ -211,10 +224,11 @@ impl Job<'_> {
                 None => {
                     o.copied += 1;
                     o.bytes += p.item.size;
+                    o.last_dir = p.dst.parent().map(Path::to_path_buf);
                 }
                 Some(message) => {
                     o.errors.push(FileError {
-                        path: p.item.src.display().to_string(),
+                        path: crate::show(&p.item.src),
                         message,
                     });
                 }
@@ -269,11 +283,11 @@ impl Job<'_> {
 
     /// Chỉ được báo xong khi các lần đổi tên cũng đã nằm trên đĩa.
     fn finish(&self) {
-        let copied = lock(&self.outcome).copied;
-        if copied == 0 || self.durable_rename {
+        let last_dir = lock(&self.outcome).last_dir.take();
+        let Some(dir) = last_dir.filter(|_| !self.durable_rename) else {
             return;
-        }
-        if let Err(e) = win::sync_volume(self.dest) {
+        };
+        if let Err(e) = win::sync_volume(&dir) {
             let reason = self
                 .fatal_reason(self.dest, &e)
                 .unwrap_or_else(|| message(&e));
@@ -307,7 +321,11 @@ pub fn run(
         eject_hint: false,
         elapsed_ms: 0,
     };
-    let (plan, disk) = match make_plan(sources, dest, opt.conflict) {
+    let planned = verbatim(sources, dest).and_then(|(sources, dest)| {
+        let (plan, disk) = make_plan(&sources, &dest, opt.conflict)?;
+        Ok((plan, disk, dest))
+    });
+    let (plan, disk, dest) = match planned {
         Ok(x) => x,
         Err(reason) => {
             report.status = Status::Stopped { reason };
@@ -316,7 +334,7 @@ pub fn run(
     };
 
     let job = Job {
-        dest,
+        dest: &dest,
         verify: opt.verify,
         durable_rename: disk.fs != "NTFS",
         cancel,
@@ -337,12 +355,12 @@ pub fn run(
     };
     job.update(true, |_| {});
 
-    for dir in std::iter::once(&dest.to_path_buf()).chain(&plan.dirs) {
+    for dir in std::iter::once(&dest).chain(&plan.dirs) {
         if let Err(e) = fs::create_dir_all(dir) {
             let mut o = lock(&job.outcome);
-            o.fatal = o.fatal.take().or(job.fatal_reason(dest, &e));
+            o.fatal = o.fatal.take().or(job.fatal_reason(&dest, &e));
             o.errors.push(FileError {
-                path: dir.display().to_string(),
+                path: crate::show(dir),
                 message: message(&e),
             });
         }

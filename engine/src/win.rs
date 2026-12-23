@@ -2,16 +2,18 @@
 
 use crate::types::{DiskInfo, DriveKind};
 use std::{
-    ffi::{OsStr, c_void},
+    ffi::{OsStr, OsString, c_void},
     io,
     ops::{Deref, DerefMut},
-    os::windows::ffi::OsStrExt,
+    os::windows::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     ptr::NonNull,
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE},
+        Foundation::{
+            CloseHandle, ERROR_DEVICE_NOT_CONNECTED, FILETIME, GENERIC_READ, GENERIC_WRITE, HANDLE,
+        },
         Storage::FileSystem::*,
         System::{IO::DeviceIoControl, Ioctl::*, Memory::*, Power::*},
     },
@@ -42,9 +44,21 @@ fn from_wide(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())])
 }
 
-/// Thêm `\\?\` để dùng được đường dẫn dài hơn 260 ký tự.
-fn extended(p: &Path) -> io::Result<Vec<u16>> {
-    let abs = std::path::absolute(p)?;
+/// Thêm `\\?\` để dùng được đường dẫn dài hơn 260 ký tự và tên kết thúc bằng dấu chấm, dấu cách.
+pub fn verbatim(p: &Path) -> io::Result<PathBuf> {
+    let text = p.to_string_lossy();
+    // `absolute` cắt dấu chấm và dấu cách ở cuối tên, nên chỉ dùng khi đường dẫn thật sự cần chuẩn hoá.
+    let drive = text.as_bytes().get(1..3) == Some(br":\");
+    let messy = text.contains('/')
+        || text[text.len().min(3)..]
+            .trim_end_matches('\\')
+            .split('\\')
+            .any(|c| ["", ".", ".."].contains(&c));
+    let abs = if drive && (text.len() <= 3 || !messy) {
+        p.to_path_buf()
+    } else {
+        std::path::absolute(p)?
+    };
     let w: Vec<u16> = abs.as_os_str().encode_wide().collect();
     let starts = |s: &str| w.starts_with(&s.encode_utf16().collect::<Vec<_>>());
     let (prefix, skip) = if starts(r"\\?\") || starts(r"\\.\") {
@@ -54,11 +68,15 @@ fn extended(p: &Path) -> io::Result<Vec<u16>> {
     } else {
         (r"\\?\", 0)
     };
-    Ok(prefix
+    let full: Vec<u16> = prefix
         .encode_utf16()
         .chain(w[skip..].iter().copied())
-        .chain(Some(0))
-        .collect())
+        .collect();
+    Ok(OsString::from_wide(&full).into())
+}
+
+fn extended(p: &Path) -> io::Result<Vec<u16>> {
+    Ok(wide(verbatim(p)?.as_os_str()))
 }
 
 pub struct AlignedBuf {
@@ -366,11 +384,13 @@ fn device(root: &[u16]) -> Option<Device> {
 }
 
 pub fn disk_info(p: &Path) -> io::Result<DiskInfo> {
-    let abs = std::path::absolute(p)?;
+    let abs = verbatim(p)?;
     let existing: PathBuf = abs
         .ancestors()
         .find(|a| a.exists())
-        .ok_or(io::ErrorKind::NotFound)?
+        .ok_or(io::Error::from_raw_os_error(
+            ERROR_DEVICE_NOT_CONNECTED.0 as i32,
+        ))?
         .into();
     let path = extended(&existing)?;
     let mut root = vec![0u16; path.len() + 2];
