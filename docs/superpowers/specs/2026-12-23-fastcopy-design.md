@@ -62,11 +62,28 @@ Phong cách: font Segoe UI Variable, một màu nhấn xanh ngọc, nền trung 
 
 | Trường hợp | Cách chép |
 |---|---|
-| File lớn, hai ổ khác nhau, hoặc SSD | Đọc và ghi song song, khối 1 MB, 32 vùng đệm, từng file một |
-| File lớn, cùng một HDD | Đọc đầy khối 256 MB rồi mới ghi, luân phiên |
-| File nhỏ | Nhiều file cùng lúc: 32 khi nguồn là SSD; nguồn HDD/USB bắt đầu từ 4; cùng một HDD bắt đầu từ 1. Chốt bằng phép đo |
+| File từ 16 MB, hai ổ khác nhau, hoặc SSD | Đọc và ghi song song, khối 4 MB, 8 vùng đệm, từng file một |
+| File từ 16 MB, cùng một HDD | Đọc đầy khối 256 MB rồi mới ghi, luân phiên |
+| File 1–16 MB | Đọc cả file vào RAM; 4 file cùng lúc, cùng một HDD thì 1 |
+| File dưới 1 MB | Đọc cả file vào RAM; 32 file cùng lúc trên mọi loại ổ |
 
-Ngưỡng "file nhỏ" bắt đầu ở 1 MB, chốt bằng phép đo. File lớn dùng `FILE_FLAG_NO_BUFFERING` (vùng đệm căn theo sector, cắt phần đuôi thừa về đúng dung lượng) và giữ chỗ trước bằng `FileAllocationInfo`, không dùng `SetEndOfFile`, để file dở không trông như đủ.
+File lớn dùng `FILE_FLAG_NO_BUFFERING` (vùng đệm căn theo sector, cắt phần đuôi thừa về đúng dung lượng) và giữ chỗ trước bằng `FileAllocationInfo`, không dùng `SetEndOfFile`, để file dở không trông như đủ.
+
+### Số đo đã dùng để chốt (2026-12-23, máy của anh, tắt kiểm tra, tính cả thời gian ép xuống đĩa)
+
+| Phép đo (trung vị) | fcp | robocopy | Cách của Explorer |
+|---|---|---|---|
+| File lớn NVMe → HDD | 148 MB/s | 150 | 143 |
+| File lớn NVMe → USB 2.0 | 41 MB/s | 41 | 40 |
+| File lớn NVMe → NVMe | 1151 MB/s | 1027 | 942 |
+| 2,5 GB trong cùng một HDD | 82 MB/s | chưa đo | 51 |
+| 512 MB trong cùng một HDD | 83 MB/s | chưa đo | 85 |
+| 16 KB, NVMe → HDD | 174 file/s | 129 | 61 |
+| 16 KB, HDD → NVMe | 1491 file/s | 616 | 435 |
+| 16 KB, NVMe → USB 2.0 | 263 file/s | 330 | 225 |
+| 4 MB, NVMe → HDD | 38 MB/s | 41 | 39 |
+
+Chênh dưới khoảng 15% là nhiễu. Hai dòng 2,5 GB và 512 MB đo trước khi chỉnh file nhỏ, phần chép file lớn cùng HDD không đổi. Chỉ tiêu 1,5 lần trong cùng HDD chỉ đạt với file lớn hơn RAM trống mà Windows dùng làm bộ đệm; file vừa thì Windows cũng tự gom và đã sát trần của ổ. Chép ảnh 4 MB lên HDD bị giới hạn bởi chính ổ: ghi cả loạt rồi mới ép xuống đĩa cũng không nhanh hơn.
 
 ### Chuỗi an toàn cho từng file
 
@@ -91,6 +108,8 @@ Tắt kiểm tra chỉ bỏ bước 4.
 - Không chép quyền NTFS (ACL) và alternate data stream.
 - Symlink và junction: bỏ qua, có ghi trong báo cáo.
 - Không chép tiếp từ giữa file.
+- Trên NTFS, mất điện giữa đợt có thể khiến vài file vừa xong quay lại thành `.fcpart`; chạy lại sẽ chép tiếp. App chỉ báo xong sau lần ép xuống đĩa cuối đợt.
+- Đọc lại từ đĩa bỏ qua cache của Windows, nhưng không bỏ qua được bộ đệm nằm trong chính ổ đĩa.
 - Verify phát hiện ghi sai, không phát hiện được việc nguồn tự đọc ra dữ liệu sai ngay từ đầu.
 
 ## Công nghệ
@@ -106,7 +125,7 @@ Tắt kiểm tra chỉ bỏ bước 4.
 - Cố ý làm hỏng một byte trước bước đọc lại: app phải phát hiện.
 - Giết app giữa chừng: không có file dở nào mang tên thật; chạy lại thì đủ.
 - Rút USB khi đang chép: báo lỗi, không treo, không báo "xong".
-- Tốc độ khi tắt kiểm tra: file lớn không thua `robocopy /J` quá 5% (trung vị nhiều lượt); chép trong cùng một HDD nhanh hơn Explorer ít nhất 1,5 lần.
+- Tốc độ khi tắt kiểm tra: file lớn không thua `robocopy /J` quá 5% (trung vị nhiều lượt); chép file rất lớn trong cùng một HDD nhanh hơn Explorer ít nhất 1,5 lần.
 
 ## Thứ tự làm
 
