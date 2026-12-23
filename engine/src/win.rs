@@ -53,12 +53,14 @@ pub fn verbatim(p: &Path) -> io::Result<PathBuf> {
     let text = p.to_string_lossy();
     // `absolute` cắt dấu chấm và dấu cách ở cuối tên, nên chỉ dùng khi đường dẫn thật sự cần chuẩn hoá.
     let drive = text.as_bytes().get(1..3) == Some(br":\");
-    let messy = text.contains('/')
-        || text[text.len().min(3)..]
-            .trim_end_matches('\\')
-            .split('\\')
-            .any(|c| ["", ".", ".."].contains(&c));
-    let abs = if drive && (text.len() <= 3 || !messy) {
+    let messy = |rest: &str| {
+        rest.contains('/')
+            || rest
+                .trim_end_matches('\\')
+                .split('\\')
+                .any(|c| ["", ".", ".."].contains(&c))
+    };
+    let abs = if drive && (text.len() == 3 || !messy(&text[3..])) {
         p.to_path_buf()
     } else {
         std::path::absolute(p)?

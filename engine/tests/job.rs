@@ -504,6 +504,13 @@ fn works_through_a_subst_drive() {
         fs::read_to_string(t.dst().join("Nguồn").join("a.txt")).unwrap(),
         "1"
     );
+
+    // Chọn cả ổ rồi chọn thêm một thư mục trong ổ đó: mỗi file chỉ chép một lần.
+    let other = tempfile::tempdir().unwrap();
+    let both = [root.clone(), root.join("Nguồn")];
+    let r = go(&both, other.path(), ConflictPolicy::KeepBoth);
+    assert_eq!((r.status, r.copied, r.errors.len()), (Status::Done, 2, 0));
+    assert!(!other.path().join("Nguồn").join("a (2).txt").exists());
 }
 
 #[test]

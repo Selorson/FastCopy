@@ -97,7 +97,13 @@ impl Scan {
 /// Bị huỷ thì trả về phần đã quét; nơi gọi phải tự xem `cancel`.
 pub fn scan(sources: &[PathBuf], cancel: &AtomicBool) -> Scan {
     let mut out = Scan::default();
+    let whole_drives: Vec<_> = sources.iter().filter(|s| s.file_name().is_none()).collect();
     for source in sources {
+        // Đã chọn cả ổ thì mục nằm ngay trong ổ đó đã có phần, chép nữa sẽ thành bản " (2)".
+        let covered = whole_drives.iter().any(|d| source.parent() == Some(d));
+        if covered && !source.file_name().is_some_and(is_system_dir) {
+            continue;
+        }
         match fs::symlink_metadata(source) {
             Ok(m) if m.is_dir() => out.walk(source, rel_base(source), cancel),
             Ok(m) if m.is_symlink() => out.errors.push(FileError {

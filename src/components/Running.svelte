@@ -44,12 +44,12 @@
     <p class="muted">Tốc độ và tiến độ tính cả phần đọc lại từ đĩa để kiểm tra.</p>
   {/if}
 
-  {#if askClose}
+  {#if askClose && !job.cancelling}
     <div class="ask notice warn" role="alertdialog" aria-label="Đang chép dở" aria-describedby="ask">
       <p id="ask">Đang chép dở. Dừng lại và đóng app? File đã chép xong vẫn còn ở đích.</p>
       <div>
         <button {@attach focus} onclick={onstay}>Chép tiếp</button>
-        <button onclick={onleave} disabled={job.cancelling}>Dừng và đóng</button>
+        <button onclick={onleave}>Dừng và đóng</button>
       </div>
     </div>
   {:else}

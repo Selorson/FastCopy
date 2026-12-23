@@ -54,6 +54,9 @@ test("không chép được gì thì không báo như đã xong", () => {
   expect(conclude(report({ copied: 0, ignored: ["D:\\a"] }))).toEqual([
     "warn", "Không chép file nào. Có 1 mục bị bỏ qua.",
   ]);
+  expect(conclude(report({ copied: 0, skippedConflicts: 24 }))).toEqual([
+    "warn", "Không chép file nào. Có 24 file trùng tên nhưng khác nhau, giữ nguyên bản ở đích.",
+  ]);
   const preview: Preview = {
     files: 0, bytes: 0, identical: 0, conflicts: 0, ignored: 0, errors: 0, problem: null,
   };

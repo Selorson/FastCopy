@@ -1,10 +1,10 @@
 # FastCopy
 
-App Windows chép dữ liệu từ ổ này sang ổ kia. Mỗi file chỉ hiện tên thật ở đích sau khi đã được đọc lại từ đĩa và khớp với nguồn.
+App Windows chép dữ liệu từ ổ này sang ổ kia. Mỗi file chỉ hiện tên thật ở đích sau khi đã được đọc lại từ đĩa và khớp với nguồn (khi bật kiểm tra, là mặc định).
 
 ## Cách dùng
 
-1. Mở `fastcopy.exe`, không cần cài đặt.
+1. Mở `fastcopy.exe`, không cần cài đặt. Cần Windows 11, hoặc Windows 10 có WebView2.
 2. Kéo file, thư mục hoặc cả ổ đĩa vào ô **Từ**. Kéo thư mục đích vào ô **Đến**.
 3. Bấm **Bắt đầu**.
 
@@ -26,7 +26,7 @@ Lý do thiết kế và số đo tốc độ: [bản thiết kế](docs/superpow
 
 ## Build
 
-Cần Rust (MSVC) và Node 22.
+Cần Rust 1.94 trở lên (MSVC) và Node 22.13 trở lên.
 
     npm install
     npx tauri build        # ra target/release/fastcopy.exe

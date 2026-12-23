@@ -66,6 +66,11 @@ export function conclude(r: Report): [Tone, string] {
     return ["bad", `Có ${count(r.errors.length)} lỗi. Đã chép xong ${files}.`];
   if (!r.copied && r.ignored.length)
     return ["warn", `Không chép file nào. Có ${count(r.ignored.length)} mục bị bỏ qua.`];
+  if (!r.copied && r.skippedConflicts)
+    return [
+      "warn",
+      `Không chép file nào. Có ${count(r.skippedConflicts)} file trùng tên nhưng khác nhau, giữ nguyên bản ở đích.`,
+    ];
   if (!r.copied) return ["ok", "Không có gì mới để chép."];
   return [
     "ok",

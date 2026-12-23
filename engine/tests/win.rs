@@ -113,3 +113,13 @@ fn sync_volume_leaves_nothing_and_reports_missing_drive() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     assert!(win::sync_volume(&dir.path().join("khong co")).is_err());
 }
+
+#[test]
+fn verbatim_accepts_any_text() {
+    // Ký tự có dấu nằm vắt qua byte thứ ba.
+    for p in ["đồ án", "aế", r"\\ổ-cứng\chung", "", "a"] {
+        let _ = win::verbatim(p.as_ref());
+    }
+    let share = win::verbatim(r"\\ổ-cứng\chung".as_ref()).unwrap();
+    assert_eq!(share.to_str().unwrap(), r"\\?\UNC\ổ-cứng\chung");
+}

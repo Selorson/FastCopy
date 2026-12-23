@@ -18,6 +18,11 @@ export class JobStore {
   error = $state<string | null>(null);
 
   #changes = new Set<Promise<void>>();
+  /** Lỗi thêm nguồn, đổi đích; lần quét sau không được xoá mất. */
+  #failed: string[] = [];
+  /** Tăng mỗi khi người dùng sửa lựa chọn. */
+  #edits = 0;
+  #destAsk = 0;
   #scan = 0;
   #busy = false;
   #policy: ConflictPolicy = "keepBoth";
@@ -26,55 +31,65 @@ export class JobStore {
     return this.#preparing || this.#pending > 0;
   }
 
-  addSources(paths: string[]) {
-    return this.#change(() => this.#addSources(paths));
+  /** Nhận cả hộp thoại chưa đóng, để Bắt đầu đợi được nó. */
+  addSources(paths: string[] | Promise<string[] | null>) {
+    return this.#change(paths, (p) => this.#addSources(p));
   }
 
-  setDest(path: string) {
-    return this.#change(() => this.#setDest(path));
+  setDest(path: string | Promise<string | null>) {
+    return this.#change(path, (p) => this.#setDest(p));
   }
 
-  async #change(work: () => Promise<void>) {
-    this.#pending++;
-    const done = work().finally(() => {
-      this.#pending--;
-      this.#changes.delete(done);
-    });
+  #change<T>(picked: T | Promise<T | null>, work: (value: T) => Promise<void>) {
+    if (!this.#changes.size) this.#failed = [];
+    const apply = async (value: T) => {
+      this.#edits++;
+      this.#pending++;
+      try {
+        await work(value);
+      } finally {
+        this.#pending--;
+      }
+    };
+    const dialog = async (p: Promise<T | null>) => {
+      const value = await p;
+      if (value !== null) await apply(value);
+    };
+    const done = (picked instanceof Promise ? dialog(picked) : apply(picked)).finally(() =>
+      this.#changes.delete(done),
+    );
     this.#changes.add(done);
     return done;
   }
 
   async #addSources(paths: string[]) {
-    const failed: string[] = [];
     for (const path of paths) {
       try {
         const info = await api.pathInfo(path);
         const same = (s: PathInfo) => s.path.toLowerCase() === info.path.toLowerCase();
         if (!this.sources.some(same)) this.sources = [...this.sources, info];
       } catch (e) {
-        failed.push(`${path}: ${e}`);
+        this.#failed.push(`${path}: ${e}`);
       }
     }
     await this.refresh();
-    if (failed.length) this.error = failed.join("\n");
   }
 
   removeSource(path: string) {
     this.sources = this.sources.filter((s) => s.path !== path);
-    void this.refresh();
+    void this.#change(path, () => this.refresh());
   }
 
   async #setDest(path: string) {
+    const ask = ++this.#destAsk;
     try {
       const info = await api.pathInfo(path);
-      if (!info.isDir) {
-        this.error = "Nơi chép đến phải là thư mục hoặc ổ đĩa.";
-        return;
-      }
-      this.dest = info;
+      if (ask !== this.#destAsk) return;
+      if (info.isDir) this.dest = info;
+      else this.#failed.push("Nơi chép đến phải là thư mục hoặc ổ đĩa.");
     } catch (e) {
-      this.error = `${path}: ${e}`;
-      return;
+      if (ask !== this.#destAsk) return;
+      this.#failed.push(`${path}: ${e}`);
     }
     await this.refresh();
   }
@@ -83,13 +98,13 @@ export class JobStore {
   async refresh() {
     const id = ++this.#scan;
     this.preview = null;
-    this.error = null;
+    this.error = this.#failed.join("\n") || null;
     this.#preparing = this.sources.length > 0 && this.dest !== null;
     if (!this.#preparing) return;
     try {
       const p = await api.prepare(this.#paths(), this.dest!.path);
       if (id !== this.#scan) return;
-      if (p.problem) this.error = p.problem;
+      if (p.problem) this.error = [...this.#failed, p.problem].join("\n");
       else this.preview = p;
     } catch (e) {
       if (id === this.#scan) this.error = String(e);
@@ -100,6 +115,8 @@ export class JobStore {
 
   begin() {
     return this.#once(async () => {
+      if (!this.#changes.size) this.#failed = [];
+      const edits = this.#edits;
       if (!(await this.#settled())) return;
       if (!this.sources.length) {
         this.error = "Hãy chọn file hoặc thư mục cần chép.";
@@ -111,6 +128,10 @@ export class JobStore {
       }
       await this.refresh();
       if (!(await this.#settled())) return;
+      if (edits !== this.#edits) {
+        this.error ??= "Lựa chọn vừa thay đổi. Hãy xem lại rồi bấm Bắt đầu.";
+        return;
+      }
       const preview = this.preview as Preview | null;
       if (!preview) return;
       if (preview.conflicts) this.view = "conflict";

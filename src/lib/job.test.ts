@@ -188,3 +188,103 @@ test("nguồn đang thêm bị lỗi thì không tự chép phần còn lại", 
   expect([job.view, job.scanning]).toEqual(["pick", false]);
   expect(job.error).toContain("Ổ đĩa đã bị ngắt kết nối.");
 });
+
+const tick = () => new Promise((r) => setTimeout(r));
+test("đích chọn sau thắng, dù đích trước trả lời muộn", async () => {
+  const wake = slow("H:\\Ngủ");
+  const first = job.setDest("H:\\Ngủ");
+  await tick();
+  await job.setDest("E:\\Chọn sau");
+  const started = job.begin();
+  wake();
+  await Promise.all([first, started]);
+  expect(starts()[0].args.dest).toBe("E:\\Chọn sau");
+});
+
+test("chép tiếp rồi chọn đích khác: đích cũ không quay lại", async () => {
+  await job.begin();
+  const wake = slow("F:\\Backup");
+  job.reset();
+  await job.addSources(["D:\\Nhạc"]);
+  await job.setDest("E:\\Mới");
+  const started = job.begin();
+  wake();
+  await started;
+  expect(starts()[1].args.dest).toBe("E:\\Mới");
+});
+
+test("đổi đích bị lỗi thì không chép vào đích cũ, dù nguồn khác vừa thêm xong", async () => {
+  const wake = slow("H:\\Chậm");
+  const before = answer.path_info;
+  answer.path_info = (a) => {
+    if (a.path === "G:\\Mất") throw "Không tìm thấy.";
+    return before(a);
+  };
+  const all = [job.addSources(["H:\\Chậm"]), job.setDest("G:\\Mất"), job.begin()];
+  await tick();
+  wake();
+  await Promise.all(all);
+  expect(starts()).toHaveLength(0);
+  expect(job.error).toContain("G:\\Mất");
+});
+
+test("một nguồn lỗi, nguồn khác xong sau: không tự chép phần còn lại", async () => {
+  const wake = slow("H:\\Chậm");
+  const before = answer.path_info;
+  answer.path_info = (a) => {
+    if (a.path === "G:\\Mất") throw "Không tìm thấy.";
+    return before(a);
+  };
+  const all = [job.addSources(["H:\\Chậm"]), job.addSources(["G:\\Mất"]), job.begin()];
+  await tick();
+  wake();
+  await Promise.all(all);
+  expect(starts()).toHaveLength(0);
+  expect(job.error).toContain("G:\\Mất");
+});
+
+test("hộp thoại còn mở thì chưa chép; chọn thêm thì phải bấm lại", async () => {
+  const started = job.begin();
+  let close!: (v: string[] | null) => void;
+  const add = job.addSources(new Promise<string[] | null>((r) => (close = r)));
+  await tick();
+  expect(starts()).toHaveLength(0);
+  close(["D:\\Phim"]);
+  await Promise.all([add, started]);
+  expect(starts()).toHaveLength(0);
+  expect(job.error).toContain("bấm Bắt đầu");
+  await job.begin();
+  expect(starts()[0].args.sources).toEqual(["D:\\Ảnh", "D:\\Phim"]);
+});
+
+test("đóng hộp thoại mà không chọn gì thì chép như đã bấm", async () => {
+  const started = job.begin();
+  await job.addSources(Promise.resolve(null));
+  await started;
+  expect(starts()).toHaveLength(1);
+});
+
+test("bỏ một nguồn khi đang quét: không chép, và nói rõ", async () => {
+  await job.addSources(["D:\\Nhạc"]);
+  let finish!: () => void;
+  const scanned = new Promise<void>((r) => (finish = r));
+  answer.prepare = async () => (await scanned, preview());
+  const started = job.begin();
+  await tick();
+  job.removeSource("D:\\Nhạc");
+  finish();
+  await started;
+  expect(starts()).toHaveLength(0);
+  expect(job.error).toContain("bấm Bắt đầu");
+});
+
+test("rút USB rồi chép tiếp: không còn tóm tắt của đợt cũ", async () => {
+  await job.begin();
+  answer.path_info = () => {
+    throw "Ổ đĩa đã bị ngắt kết nối.";
+  };
+  job.reset();
+  await tick();
+  expect(job.preview).toBeNull();
+  expect(job.error).toContain("ngắt kết nối");
+});

@@ -147,27 +147,39 @@ fn decide(
 /// Bị huỷ thì trả về kế hoạch dở; nơi gọi phải tự xem `cancel`.
 pub fn plan(scan: Scan, dest: &Path, policy: ConflictPolicy, cancel: &AtomicBool) -> Plan {
     let live = || !cancel.load(Relaxed);
-    let planned_dir = |(src, rel): (PathBuf, PathBuf)| {
-        let dst = dest.join(rel);
-        let real = dst.exists().then(|| canonical(&dst));
-        PlannedDir { src, dst, real }
-    };
     let mut out = Plan {
-        dirs: scan
-            .dirs
-            .into_iter()
-            .take_while(|_| live())
-            .map(planned_dir)
-            .collect(),
         ignored: scan.ignored,
         errors: scan.errors,
         ..Default::default()
     };
+    // File không được nhận tên của một thư mục trong cùng đợt.
     let mut taken = HashSet::new();
+    let mut blocked: Vec<PathBuf> = vec![];
+    for (src, rel) in scan.dirs.into_iter().take_while(|_| live()) {
+        let dst = dest.join(rel);
+        if blocked.iter().any(|b| dst.starts_with(b)) {
+            continue;
+        }
+        let exists = dst.exists();
+        if exists && !dst.is_dir() {
+            out.errors.push(FileError {
+                path: crate::show(&dst),
+                message: "Ở đích đã có file trùng tên với thư mục cần chép. Hãy đổi tên hoặc dời file đó.".into(),
+            });
+            blocked.push(dst);
+            continue;
+        }
+        taken.insert(key(&dst));
+        let real = exists.then(|| canonical(&dst));
+        out.dirs.push(PlannedDir { src, dst, real });
+    }
     let mut existing = DestNames::default();
     for item in scan.files.into_iter().take_while(|_| live()) {
-        let (verdict, conflict) =
-            decide(&item, dest.join(&item.rel), policy, &taken, &mut existing);
+        let wanted = dest.join(&item.rel);
+        if blocked.iter().any(|b| wanted.starts_with(b)) {
+            continue;
+        }
+        let (verdict, conflict) = decide(&item, wanted, policy, &taken, &mut existing);
         out.conflicts += conflict as u64;
         match verdict {
             Verdict::Copy { dst, replace } => {
@@ -229,6 +241,29 @@ fn peak_space(copies: &[PlannedCopy]) -> u64 {
         used += c.item.size as i128 - old as i128;
     }
     peak as u64
+}
+
+/// Điều người dùng thấy trước khi chép.
+pub fn preview(plan: &Plan, problem: Option<Problem>) -> Preview {
+    // Chỗ trống được tính cho "Giữ cả hai"; ghi đè hoặc bỏ qua có thể vẫn đủ, nên phải hỏi đã.
+    // Lúc chép, `check` tính lại theo đúng lựa chọn.
+    let problem =
+        problem.filter(|p| !(plan.conflicts > 0 && matches!(p, Problem::NotEnoughSpace { .. })));
+    if let Some(p) = problem {
+        return Preview {
+            problem: Some(p.to_string()),
+            ..Default::default()
+        };
+    }
+    Preview {
+        files: plan.copies.len() as u64,
+        bytes: plan.bytes,
+        identical: plan.identical,
+        conflicts: plan.conflicts,
+        ignored: plan.ignored.len() as u64,
+        errors: plan.errors.len() as u64,
+        problem: None,
+    }
 }
 
 pub fn check(sources: &[PathBuf], dest: &Path, plan: &Plan, disk: &DiskInfo) -> Option<Problem> {

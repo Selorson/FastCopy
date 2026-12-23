@@ -3,7 +3,7 @@
 use crate::{
     copy_file::{CopyError, Ctx, Transfer, copy_one},
     message,
-    plan::{check, crosses_volume, plan},
+    plan::{check, crosses_volume, plan, preview},
     scan::scan,
     types::*,
     win::{self, AwakeGuard},
@@ -47,7 +47,7 @@ fn make_plan(
     dest: &Path,
     policy: ConflictPolicy,
     cancel: &AtomicBool,
-) -> Result<(Plan, DiskInfo), Status> {
+) -> Result<(Plan, DiskInfo, Option<Problem>), Status> {
     let stopped = |reason| Status::Stopped { reason };
     if sources.is_empty() {
         return Err(stopped(Problem::NoSource.to_string()));
@@ -57,10 +57,8 @@ fn make_plan(
     if cancel.load(Relaxed) {
         return Err(Status::Cancelled);
     }
-    match check(sources, dest, &plan, &disk) {
-        Some(p) => Err(stopped(p.to_string())),
-        None => Ok((plan, disk)),
-    }
+    let problem = check(sources, dest, &plan, &disk);
+    Ok((plan, disk, problem))
 }
 
 /// Mọi đường dẫn suy ra sau đó đều giữ nguyên dạng `\\?\` này.
@@ -83,15 +81,7 @@ pub fn prepare(sources: &[PathBuf], dest: &Path) -> Preview {
         )
     });
     match planned {
-        Ok((p, _)) => Preview {
-            files: p.copies.len() as u64,
-            bytes: p.bytes,
-            identical: p.identical,
-            conflicts: p.conflicts,
-            ignored: p.ignored.len() as u64,
-            errors: p.errors.len() as u64,
-            problem: None,
-        },
+        Ok((plan, _, problem)) => preview(&plan, problem),
         Err(Status::Stopped { reason }) => Preview {
             problem: Some(reason),
             ..Default::default()
@@ -340,8 +330,12 @@ pub fn run(
         elapsed_ms: 0,
     };
     let planned = verbatim(sources, dest).and_then(|(sources, dest)| {
-        let (plan, disk) = make_plan(&sources, &dest, opt.conflict, cancel)?;
-        Ok((plan, disk, dest))
+        match make_plan(&sources, &dest, opt.conflict, cancel)? {
+            (plan, disk, None) => Ok((plan, disk, dest)),
+            (.., Some(p)) => Err(Status::Stopped {
+                reason: p.to_string(),
+            }),
+        }
     });
     let (plan, disk, dest) = match planned {
         Ok(x) => x,
@@ -414,7 +408,7 @@ pub fn run(
     report.identical = plan.identical;
     report.skipped_conflicts = plan.skipped_conflicts;
     report.ignored = plan.ignored;
-    report.eject_hint = disk.removable && o.copied > 0;
+    report.eject_hint = disk.removable && o.copied > 0 && dest.exists();
     report.elapsed_ms = start.elapsed().as_millis() as u64;
     report
 }

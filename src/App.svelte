@@ -28,11 +28,9 @@
     result: "Đã dừng chép, xem kết quả.",
   };
 
-  // Toạ độ kéo thả là pixel vật lý, còn khung thẻ tính theo pixel CSS.
-  function zone(at: { x: number; y: number }): "from" | "to" {
-    const r = destCard!.getBoundingClientRect();
-    const [x, y] = [at.x / devicePixelRatio, at.y / devicePixelRatio];
-    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom ? "to" : "from";
+  // Toạ độ kéo thả là pixel vật lý, còn khung thẻ tính theo pixel CSS. Cả nửa phải cửa sổ là đích.
+  function zone(at: { x: number }): "from" | "to" {
+    return at.x / devicePixelRatio >= destCard!.getBoundingClientRect().left ? "to" : "from";
   }
 
   function drop(where: "from" | "to", paths: string[]) {
@@ -52,7 +50,9 @@
       getCurrentWindow().onCloseRequested((event) => {
         if (job.view !== "running") return;
         event.preventDefault();
-        askClose = true;
+        // Đã bấm Huỷ thì không cần hỏi nữa, dừng xong là đóng.
+        if (job.cancelling) leaving = true;
+        else askClose = true;
       }),
     ];
     return () => listening.forEach((l) => void l.then((stop) => stop()));
@@ -77,13 +77,11 @@
     );
   });
 
-  async function pick(directory: boolean, title: string) {
-    const picked = await open({ directory, multiple: true, title });
-    if (picked) await job.addSources(picked);
+  function pick(directory: boolean, title: string) {
+    void job.addSources(open({ directory, multiple: true, title }));
   }
-  async function pickDest() {
-    const picked = await open({ directory: true, title: "Chọn nơi chép đến" });
-    if (picked) await job.setDest(picked);
+  function pickDest() {
+    void job.setDest(open({ directory: true, title: "Chọn nơi chép đến" }));
   }
 
   // Tải lại trang làm mất đợt đang chép; menu chuột phải của WebView cũng có nút này.
@@ -141,7 +139,7 @@
         <span>
           Kiểm tra lại từ đĩa sau khi chép
           <small class="muted">
-            {job.verify ? "Lâu hơn, nhưng chắc chắn dữ liệu đã nằm đúng ở đích." : "Nhanh hơn, nhưng không phát hiện được lỗi ghi của ổ đích."}
+            {job.verify ? "Lâu hơn, nhưng phát hiện được lỗi ghi của ổ đích." : "Nhanh hơn, nhưng không phát hiện được lỗi ghi của ổ đích."}
           </small>
         </span>
       </label>

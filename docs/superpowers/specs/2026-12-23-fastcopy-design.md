@@ -1,6 +1,6 @@
 # App copy dữ liệu: bản thiết kế
 
-Trạng thái: chờ anh duyệt cùng kế hoạch `docs/superpowers/plans/2026-12-23-fastcopy.md`.
+Trạng thái: đã làm xong theo kế hoạch `docs/superpowers/plans/2026-12-23-fastcopy.md`.
 
 ## Mục đích
 

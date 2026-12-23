@@ -1,5 +1,5 @@
 use engine::{
-    plan::{check, crosses_volume, plan},
+    plan::{check, crosses_volume, plan, preview},
     scan::{is_system_dir, rel_base, scan},
     types::*,
 };
@@ -267,14 +267,11 @@ fn overwrite_space_counts_old_file() {
 }
 
 #[test]
+#[ignore = "cần quyền tạo symlink: bật Developer Mode rồi chạy với --ignored"]
 fn file_link_in_destination_is_not_identical() {
     let t = setup();
     let src = t.write("x.jpg", "abc");
-    // Tạo symlink cần quyền; máy không cho thì không kiểm tra được trường hợp này.
-    if std::os::windows::fs::symlink_file(&src, t.dst().join("x.jpg")).is_err() {
-        eprintln!("BỎ QUA: không có quyền tạo symlink");
-        return;
-    }
+    std::os::windows::fs::symlink_file(&src, t.dst().join("x.jpg")).unwrap();
     let p = t.plan(&["x.jpg"], ConflictPolicy::KeepBoth);
     assert_eq!((p.identical, p.copies.len()), (0, 1));
 }
@@ -337,4 +334,67 @@ fn destination_folder_on_another_volume_is_noticed() {
     assert!(ok.status.success());
     let p = t.plan(&["src"], ConflictPolicy::KeepBoth);
     assert!(crosses_volume(&p, &t.dst()));
+}
+
+#[test]
+fn low_space_still_lets_the_user_choose() {
+    let t = setup();
+    for i in 0..10 {
+        t.write(&format!(r"src\{i}"), &"n".repeat(100));
+        t.write(&format!(r"dst\src\{i}"), &"c".repeat(99));
+    }
+    let src = [t.root.join("src")];
+    let small = disk(150, "NTFS");
+    let both = t.plan(&["src"], ConflictPolicy::KeepBoth);
+    let problem = check(&src, &t.dst(), &both, &small);
+    assert!(matches!(problem, Some(Problem::NotEnoughSpace { .. })));
+    // Ghi đè vẫn đủ chỗ, nên bản xem trước phải để người dùng tới được câu hỏi.
+    let shown = preview(&both, problem);
+    assert_eq!((shown.problem, shown.conflicts), (None, 10));
+    let over = t.plan(&["src"], ConflictPolicy::Overwrite);
+    assert_eq!(check(&src, &t.dst(), &over, &small), None);
+
+    // Lý do khác, hoặc không có gì trùng để chọn, thì vẫn chặn.
+    assert!(
+        preview(&both, Some(Problem::DestInsideSource))
+            .problem
+            .is_some()
+    );
+    let none = plan(
+        Default::default(),
+        &t.dst(),
+        ConflictPolicy::KeepBoth,
+        &NEVER,
+    );
+    let problem = Problem::NotEnoughSpace { need: 2, free: 1 };
+    assert!(preview(&none, Some(problem)).problem.is_some());
+}
+
+#[test]
+fn file_in_place_of_a_folder_is_one_clear_error() {
+    let t = setup();
+    t.write(r"src\2024\a.txt", "a");
+    t.write(r"src\2024\sau\b.txt", "b");
+    t.write(r"src\c.txt", "c");
+    t.write(r"dst\src\2024", "file co san");
+    let p = t.plan(&["src"], ConflictPolicy::KeepBoth);
+    assert_eq!(names(&p), ["c.txt"]);
+    assert_eq!(p.errors.len(), 1);
+    assert!(
+        p.errors[0].path.ends_with(r"dst\src\2024"),
+        "{:?}",
+        p.errors
+    );
+    assert!(p.errors[0].message.contains("file trùng tên với thư mục"));
+}
+
+#[test]
+fn file_and_folder_of_the_same_name_both_arrive() {
+    let t = setup();
+    t.write(r"x\Anh\a.txt", "a");
+    t.write(r"y\Anh", "file");
+    let p = t.plan(&[r"x\Anh", r"y\Anh"], ConflictPolicy::KeepBoth);
+    let mut got = names(&p);
+    got.sort();
+    assert_eq!(got, ["Anh (2)", "a.txt"]);
 }
