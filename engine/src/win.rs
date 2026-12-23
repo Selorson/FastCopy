@@ -3,9 +3,13 @@
 use crate::types::{DiskInfo, DriveKind};
 use std::{
     ffi::{OsStr, OsString, c_void},
+    fs::FileTimes,
     io,
     ops::{Deref, DerefMut},
-    os::windows::ffi::{OsStrExt, OsStringExt},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::{FileTimesExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     ptr::NonNull,
 };
@@ -284,6 +288,20 @@ pub fn publish(tmp: &Path, dst: &Path, replace: bool, durable: bool) -> io::Resu
     moved.map_err(os_err)
 }
 
+/// Giữ ngày sửa của thư mục; ngày tạo chỉ đặt cho thư mục do app vừa tạo.
+pub fn copy_dir_times(src: &Path, dst: &Path, is_new: bool) -> io::Result<()> {
+    let m = std::fs::metadata(src)?;
+    let mut times = FileTimes::new().set_modified(m.modified()?);
+    if is_new {
+        times = times.set_created(m.created()?);
+    }
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(dst)?
+        .set_times(times)
+}
+
 /// Ép nhật ký NTFS xuống đĩa. Nhật ký ghi theo thứ tự, nên mọi lần đổi tên trước đó cũng được giữ.
 pub fn sync_volume(dir: &Path) -> io::Result<()> {
     let probe = dir.join(format!("fastcopy.{}", crate::scan::PART_EXT));
@@ -392,7 +410,8 @@ pub fn disk_info(p: &Path) -> io::Result<DiskInfo> {
             ERROR_DEVICE_NOT_CONNECTED.0 as i32,
         ))?
         .into();
-    let path = extended(&existing)?;
+    // Đường dẫn thật: ổ ảo tạo bằng subst không có volume riêng để hỏi.
+    let path = extended(&std::fs::canonicalize(&existing).unwrap_or(existing))?;
     let mut root = vec![0u16; path.len() + 2];
     // SAFETY: `path` kết thúc bằng 0; `root` dài hơn `path`.
     unsafe { GetVolumePathNameW(PCWSTR(path.as_ptr()), &mut root) }.map_err(os_err)?;

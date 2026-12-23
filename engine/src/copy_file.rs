@@ -27,7 +27,7 @@ const ALTERNATE: usize = 256 * MB;
 /// Mỗi lần đọc/ghi trong khối trên, để Huỷ có tác dụng ngay.
 const STEP: usize = 8 * MB;
 
-const MAX_NAME: usize = 255;
+pub const MAX_NAME: usize = 255;
 /// READONLY | HIDDEN | SYSTEM | ARCHIVE | NOT_CONTENT_INDEXED: các cờ đặt lại được.
 const KEPT_ATTRS: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x2000;
 const ATTR_NORMAL: u32 = 0x80;
@@ -66,7 +66,10 @@ pub enum CopyError {
     Cancelled,
     SourceChanged,
     VerifyFailed,
+    /// Lỗi khi đọc nguồn.
     Io(io::Error),
+    /// Lỗi ở phía đích.
+    Dest(io::Error),
 }
 
 impl From<io::Error> for CopyError {
@@ -76,6 +79,10 @@ impl From<io::Error> for CopyError {
 }
 
 type Result<T> = std::result::Result<T, CopyError>;
+
+fn dest<T>(r: io::Result<T>) -> Result<T> {
+    r.map_err(CopyError::Dest)
+}
 
 pub fn temp_path(dst: &Path) -> PathBuf {
     let mut name: OsString = dst.file_name().unwrap_or_default().into();
@@ -95,6 +102,21 @@ fn remove_temp(tmp: &Path) {
 
 fn round_up(n: usize) -> usize {
     n.next_multiple_of(ALIGN)
+}
+
+/// File chỉ vừa lọt giới hạn 4 GiB của FAT32, nhưng phần đệm cho đủ sector thì vượt.
+pub fn pads_past_fat32(size: u64) -> bool {
+    const LIMIT: u64 = 1 << 32;
+    size < LIMIT && size.next_multiple_of(ALIGN as u64) >= LIMIT
+}
+
+/// Số byte phải ghi cho `n` byte dữ liệu: đích không đệm thì phải tròn sector.
+fn padded(n: usize, size: u64) -> usize {
+    if pads_past_fat32(size) {
+        n
+    } else {
+        round_up(n)
+    }
 }
 
 /// Vùng đệm vừa đủ để lần đọc đầu đã thấy cuối file nếu file nhỏ hơn `max`.
@@ -130,7 +152,7 @@ impl Attempt<'_> {
     fn small(&self, src: RawFile, dst: &RawFile, size: u64) -> Result<(u64, u128)> {
         let mut buf = vec![0u8; size as usize + 1];
         let n = src.read(&mut buf)?;
-        dst.write_all(&buf[..n])?;
+        dest(dst.write_all(&buf[..n]))?;
         self.worked(n);
         Ok((n as u64, xxhash_rust::xxh3::xxh3_128(&buf[..n])))
     }
@@ -163,7 +185,7 @@ impl Attempt<'_> {
             });
             let written = (move || -> io::Result<()> {
                 for (buf, n) in full_rx {
-                    dst.write_all(&buf[..round_up(n)])?;
+                    dst.write_all(&buf[..padded(n, size)])?;
                     self.worked(n);
                     let _ = free_tx.send(buf);
                 }
@@ -172,7 +194,7 @@ impl Attempt<'_> {
             let read = reader
                 .join()
                 .unwrap_or_else(|p| std::panic::resume_unwind(p));
-            written?;
+            dest(written)?;
             read
         })
     }
@@ -192,9 +214,9 @@ impl Attempt<'_> {
                 }
             }
             hash.update(&buf[..filled]);
-            for step in buf[..round_up(filled)].chunks(STEP) {
+            for step in buf[..padded(filled, size)].chunks(STEP) {
                 self.live()?;
-                dst.write_all(step)?;
+                dest(dst.write_all(step))?;
             }
             self.worked(filled);
             total += filled as u64;
@@ -206,12 +228,12 @@ impl Attempt<'_> {
 
     /// Đọc không đệm: đọc qua cache Windows thì chỉ là so RAM với RAM.
     fn hash_from_disk(&self, p: &Path, size: u64) -> Result<u128> {
-        let f = RawFile::open_read(p, true)?;
+        let f = dest(RawFile::open_read(p, true))?;
         let mut buf = AlignedBuf::new(buf_len(size, BLOCK))?;
         let mut hash = Xxh3::new();
         loop {
             self.live()?;
-            let n = f.read(&mut buf)?;
+            let n = dest(f.read(&mut buf))?;
             hash.update(&buf[..n]);
             self.worked(n);
             if n < buf.len() {
@@ -227,9 +249,9 @@ impl Attempt<'_> {
         let unbuffered = t != Transfer::Small;
         let src = RawFile::open_read(&p.item.src, unbuffered)?;
         remove_temp(tmp);
-        let dst = RawFile::create(tmp, unbuffered)?;
+        let dst = dest(RawFile::create(tmp, unbuffered && !pads_past_fat32(size)))?;
         if unbuffered && size > 0 {
-            dst.preallocate(size)?;
+            dest(dst.preallocate(size))?;
         }
         let (total, hash) = match t {
             Transfer::Small => self.small(src, &dst, size),
@@ -245,9 +267,9 @@ impl Attempt<'_> {
         {
             return Err(CopyError::SourceChanged);
         }
-        dst.set_len(size)?;
-        dst.set_times(before.creation_time(), before.last_write_time())?;
-        dst.flush()?;
+        dest(dst.set_len(size))?;
+        dest(dst.set_times(before.creation_time(), before.last_write_time()))?;
+        dest(dst.flush())?;
         drop(dst);
         self.hook(Stage::AfterFlush, tmp);
 
@@ -255,10 +277,17 @@ impl Attempt<'_> {
             return Err(CopyError::VerifyFailed);
         }
         let attrs = before.file_attributes() & KEPT_ATTRS;
-        win::set_attributes(tmp, if attrs == 0 { ATTR_NORMAL } else { attrs })?;
+        dest(win::set_attributes(
+            tmp,
+            if attrs == 0 { ATTR_NORMAL } else { attrs },
+        ))?;
         self.live()?;
-        win::publish(tmp, &p.dst, p.replace, self.ctx.durable_rename)?;
-        Ok(())
+        dest(win::publish(
+            tmp,
+            &p.dst,
+            p.replace,
+            self.ctx.durable_rename,
+        ))
     }
 }
 

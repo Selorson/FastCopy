@@ -44,7 +44,8 @@ pub struct FileError {
 #[derive(Debug, Default)]
 pub struct Scan {
     pub files: Vec<Item>,
-    pub dirs: Vec<PathBuf>,
+    /// Đường dẫn ở nguồn và đường dẫn tương đối so với đích; thư mục cha đứng trước.
+    pub dirs: Vec<(PathBuf, PathBuf)>,
     pub ignored: Vec<String>,
     pub errors: Vec<FileError>,
 }
@@ -64,10 +65,18 @@ pub struct PlannedCopy {
     pub replace: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct PlannedDir {
+    pub src: PathBuf,
+    pub dst: PathBuf,
+    /// Đường dẫn thật nếu thư mục đã có ở đích.
+    pub real: Option<PathBuf>,
+}
+
 #[derive(Debug, Default)]
 pub struct Plan {
     pub copies: Vec<PlannedCopy>,
-    pub dirs: Vec<PathBuf>,
+    pub dirs: Vec<PlannedDir>,
     pub bytes: u64,
     pub identical: u64,
     pub conflicts: u64,
@@ -148,7 +157,7 @@ pub struct Report {
 fn human(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let (mut x, mut i) = (n as f64, 0);
-    while x >= 1024.0 && i + 1 < UNITS.len() {
+    while x.round() >= 1024.0 && i + 1 < UNITS.len() {
         x /= 1024.0;
         i += 1;
     }

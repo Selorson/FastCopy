@@ -5,13 +5,13 @@ use engine::{
 };
 use std::{
     fs,
-    os::windows::fs::OpenOptionsExt,
+    os::windows::fs::{FileTimesExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
-    time::Instant,
+    time::{Duration, Instant, SystemTime},
 };
 
 const MB: usize = 1 << 20;
@@ -401,4 +401,119 @@ fn messages_show_plain_paths_and_plain_words() {
         engine::message(&taken),
         "Ở đích vừa có file trùng tên. Hãy chạy lại."
     );
+}
+
+#[test]
+fn cancel_while_scanning_writes_nothing() {
+    let t = T::tree();
+    let opt = Options {
+        verify: true,
+        conflict: ConflictPolicy::KeepBoth,
+    };
+    let r = run(&[t.src()], &t.dst(), &opt, &AtomicBool::new(true), &|_| {});
+    assert_eq!(
+        (r.status, r.copied, r.errors.len()),
+        (Status::Cancelled, 0, 0)
+    );
+    assert!(!t.dst().exists());
+}
+
+#[test]
+fn error_names_the_side_that_failed() {
+    let t = T::new();
+    put(t.src().join("a.txt"), "bản mới");
+    let old = put(t.dst().join("Nguồn").join("a.txt"), "bản cũ");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&old)
+        .unwrap();
+    let r = go(&[t.src()], &t.dst(), ConflictPolicy::Overwrite);
+    drop(held);
+    assert_eq!((r.copied, r.errors.len()), (0, 1));
+    assert_eq!(r.errors[0].path, old.display().to_string());
+    assert!(r.errors[0].message.contains("chương trình khác"), "{r:?}");
+    assert_eq!(fs::read_to_string(old).unwrap(), "bản cũ");
+}
+
+#[test]
+fn folders_keep_their_times() {
+    let t = T::new();
+    put(t.src().join("nho").join("a.txt"), "1");
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+    let set = |p: &Path, times: fs::FileTimes| {
+        fs::OpenOptions::new()
+            .access_mode(0x100)
+            .custom_flags(0x0200_0000)
+            .open(p)
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+    };
+    let both = fs::FileTimes::new().set_modified(old).set_created(old);
+    for d in ["nho", "rong", ""] {
+        set(&t.src().join(d), both);
+    }
+    // Thư mục đã có sẵn ở đích: không đổi ngày tạo của nó.
+    let existing = t.dst().join("Nguồn").join("rong");
+    fs::create_dir_all(&existing).unwrap();
+    let born = fs::metadata(&existing).unwrap().created().unwrap();
+
+    assert_eq!(t.run().status, Status::Done);
+    for d in ["nho", "rong", ""] {
+        let m = fs::metadata(t.dst().join("Nguồn").join(d)).unwrap();
+        assert_eq!(m.modified().unwrap(), old, "{d}");
+    }
+    let new = fs::metadata(t.dst().join("Nguồn").join("nho")).unwrap();
+    assert_eq!(new.created().unwrap(), old);
+    assert_eq!(fs::metadata(&existing).unwrap().created().unwrap(), born);
+}
+
+#[test]
+fn works_through_a_subst_drive() {
+    struct Subst(String);
+    impl Drop for Subst {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("subst")
+                .args([&self.0, "/D"])
+                .status();
+        }
+    }
+    let t = T::new();
+    put(t.src().join("a.txt"), "1");
+    fs::create_dir(t.dst()).unwrap();
+    let free = ('A'..='Z')
+        .rev()
+        .skip(3)
+        .find(|c| !Path::new(&format!("{c}:\\")).exists());
+    let drive = Subst(format!("{}:", free.unwrap()));
+    let ok = std::process::Command::new("subst")
+        .arg(&drive.0)
+        .arg(t.dir.path())
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let root = PathBuf::from(format!("{}\\", drive.0));
+    let r = go(
+        &[root.join("Nguồn")],
+        &root.join("dich"),
+        ConflictPolicy::KeepBoth,
+    );
+    assert_eq!((r.status, r.copied, r.errors.len()), (Status::Done, 1, 0));
+    assert_eq!(
+        fs::read_to_string(t.dst().join("Nguồn").join("a.txt")).unwrap(),
+        "1"
+    );
+}
+
+#[test]
+fn unknown_errors_have_no_bare_code() {
+    // 1314 không có câu riêng: vẫn phải là câu đọc được, không kèm "(os error N)".
+    for code in [123, 225, 1314] {
+        let text = engine::message(&std::io::Error::from_raw_os_error(code));
+        assert!(
+            !text.contains("os error") && !text.contains(&code.to_string()),
+            "{text}"
+        );
+    }
 }

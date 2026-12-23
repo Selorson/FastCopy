@@ -1,5 +1,5 @@
 use engine::{
-    copy_file::{CopyError, Ctx, Stage, Transfer, copy_one, temp_path},
+    copy_file::{CopyError, Ctx, Stage, Transfer, copy_one, pads_past_fat32, temp_path},
     types::*,
 };
 use std::{
@@ -279,4 +279,19 @@ fn readonly_leftover_temp_is_replaced() {
     fs::set_permissions(&tmp, perm).unwrap();
     c.run(Transfer::Parallel, None).unwrap();
     assert_eq!(c.dest_files(), std::slice::from_ref(&c.p.dst));
+}
+
+#[test]
+fn padding_never_crosses_the_fat32_limit() {
+    const LIMIT: u64 = 1 << 32;
+    for (size, expected) in [
+        (1, false),
+        (LIMIT - 4096, false),
+        (LIMIT - 4095, true),
+        (LIMIT - 1, true),
+        (LIMIT, false),
+        (LIMIT + 1, false),
+    ] {
+        assert_eq!(pads_past_fat32(size), expected, "{size}");
+    }
 }

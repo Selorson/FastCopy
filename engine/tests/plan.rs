@@ -1,13 +1,16 @@
 use engine::{
-    plan::{check, plan},
+    plan::{check, crosses_volume, plan},
     scan::{is_system_dir, rel_base, scan},
     types::*,
 };
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
     time::{Duration, SystemTime},
 };
+
+static NEVER: AtomicBool = AtomicBool::new(false);
 
 struct T {
     _dir: tempfile::TempDir,
@@ -33,7 +36,7 @@ impl T {
     }
     fn plan(&self, sources: &[&str], policy: ConflictPolicy) -> Plan {
         let s: Vec<_> = sources.iter().map(|s| self.root.join(s)).collect();
-        plan(scan(&s), &self.dst(), policy)
+        plan(scan(&s, &NEVER), &self.dst(), policy, &NEVER)
     }
 }
 
@@ -82,7 +85,7 @@ fn copy_of(size: u64, dst: PathBuf, replace: bool) -> PlannedCopy {
 fn folder_source_keeps_its_name() {
     let t = setup();
     t.write(r"Anh\a.txt", "1");
-    let s = scan(&[t.root.join("Anh")]);
+    let s = scan(&[t.root.join("Anh")], &NEVER);
     assert_eq!(s.files.len(), 1);
     assert_eq!(s.files[0].rel, Path::new(r"Anh\a.txt"));
 }
@@ -114,7 +117,7 @@ fn links_and_fcpart_are_ignored_and_listed() {
         .output()
         .unwrap();
     assert!(ok.status.success());
-    let s = scan(&[t.root.join("src")]);
+    let s = scan(&[t.root.join("src")], &NEVER);
     assert_eq!(s.files.len(), 1);
     assert_eq!(s.ignored.len(), 2);
     assert!(s.ignored.iter().any(|p| p.ends_with("noi")));
@@ -126,7 +129,8 @@ fn empty_dirs_are_kept() {
     let t = setup();
     fs::create_dir_all(t.root.join(r"src\rong\sau")).unwrap();
     let p = t.plan(&["src"], ConflictPolicy::KeepBoth);
-    assert!(p.dirs.contains(&t.dst().join(r"src\rong\sau")));
+    let deep = t.dst().join(r"src\rong\sau");
+    assert!(p.dirs.iter().any(|d| d.dst == deep));
 }
 
 #[test]
@@ -204,7 +208,12 @@ fn check_blocks() {
     fs::create_dir_all(t.root.join("src2")).unwrap();
     let src = [t.root.join("src")];
     let ntfs = disk(1000, "NTFS");
-    let p = plan(scan(&src), &t.dst(), ConflictPolicy::KeepBoth);
+    let p = plan(
+        scan(&src, &NEVER),
+        &t.dst(),
+        ConflictPolicy::KeepBoth,
+        &NEVER,
+    );
 
     assert_eq!(check(&src, &t.dst(), &p, &ntfs), None);
     assert_eq!(check(&[], &t.dst(), &p, &ntfs), Some(Problem::NoSource));
@@ -268,4 +277,64 @@ fn file_link_in_destination_is_not_identical() {
     }
     let p = t.plan(&["x.jpg"], ConflictPolicy::KeepBoth);
     assert_eq!((p.identical, p.copies.len()), (0, 1));
+}
+
+#[test]
+fn numbering_a_long_name_stays_within_the_limit() {
+    let t = setup();
+    // Chữ có dấu và emoji: giới hạn tính theo đơn vị UTF-16, không theo byte hay ký tự.
+    for stem in [
+        "n".repeat(251),
+        "ế".repeat(251),
+        format!("x{}", "😀".repeat(125)),
+    ] {
+        let name = format!("{stem}.txt");
+        let now = SystemTime::now();
+        set_mtime(&t.write(&name, "moi hon"), now);
+        let old = t.write(&format!(r"dst\{name}"), "cu");
+        let p = t.plan(&[&name], ConflictPolicy::KeepBoth);
+        let got = &names(&p)[0];
+        assert!(
+            got.encode_utf16().count() <= 255,
+            "{}",
+            got.encode_utf16().count()
+        );
+        assert!(
+            got.ends_with(" (2).txt") && !got.contains('\u{FFFD}'),
+            "{got}"
+        );
+        // Chạy lại phải nhận ra bản đã đánh số.
+        fs::copy(t.root.join(&name), t.dst().join(got)).unwrap();
+        set_mtime(&t.dst().join(got), now);
+        assert_eq!(t.plan(&[&name], ConflictPolicy::KeepBoth).identical, 1);
+        fs::remove_file(old).unwrap();
+    }
+}
+
+#[test]
+fn destination_folder_on_another_volume_is_noticed() {
+    let t = setup();
+    t.write(r"src\a.txt", "1");
+    let p = t.plan(&["src"], ConflictPolicy::KeepBoth);
+    assert!(!crosses_volume(&p, &t.dst()));
+
+    // Chỉ trỏ tới gốc một ổ khác để đọc, không ghi gì vào đó.
+    let own = t.root.to_string_lossy().chars().next().unwrap();
+    let other = ('A'..='Z')
+        .filter(|c| !c.eq_ignore_ascii_case(&own))
+        .map(|c| format!("{c}:\\"))
+        .find(|r| Path::new(r).exists());
+    let Some(other) = other else {
+        eprintln!("BỎ QUA: máy chỉ có một ổ");
+        return;
+    };
+    let ok = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(t.dst().join("src"))
+        .arg(other)
+        .output()
+        .unwrap();
+    assert!(ok.status.success());
+    let p = t.plan(&["src"], ConflictPolicy::KeepBoth);
+    assert!(crosses_volume(&p, &t.dst()));
 }

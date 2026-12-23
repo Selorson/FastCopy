@@ -112,6 +112,8 @@ Tắt kiểm tra chỉ bỏ bước 4.
 - Đọc lại từ đĩa bỏ qua cache của Windows, nhưng không bỏ qua được bộ đệm nằm trong chính ổ đĩa.
 - Verify phát hiện ghi sai, không phát hiện được việc nguồn tự đọc ra dữ liệu sai ngay từ đầu.
 
+- Thư mục giữ ngày sửa của nguồn; ngày tạo chỉ đặt cho thư mục app vừa tạo. Thuộc tính ẩn/chỉ đọc của thư mục không được chép.
+
 ## Công nghệ
 
 - **Engine**: crate Rust riêng, không biết gì về giao diện, chạy và test độc lập. `windows`, `xxhash-rust`.

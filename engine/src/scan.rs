@@ -7,6 +7,7 @@ use std::{
     io,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
 
 /// Đuôi của file đang chép dở.
@@ -55,10 +56,13 @@ impl Scan {
         }
     }
 
-    fn walk(&mut self, source: &Path, base: PathBuf) {
+    fn walk(&mut self, source: &Path, base: PathBuf, cancel: &AtomicBool) {
         let at_root = base.as_os_str().is_empty();
         let mut stack = vec![(source.to_path_buf(), base)];
         while let Some((dir, rel)) = stack.pop() {
+            if cancel.load(Relaxed) {
+                return;
+            }
             let entries = match fs::read_dir(&dir) {
                 Ok(e) => e,
                 Err(e) => {
@@ -67,7 +71,7 @@ impl Scan {
                 }
             };
             if !rel.as_os_str().is_empty() {
-                self.dirs.push(rel.clone());
+                self.dirs.push((dir.clone(), rel.clone()));
             }
             for entry in entries {
                 let (entry, kind) = match entry.and_then(|e| e.file_type().map(|k| (e, k))) {
@@ -90,11 +94,12 @@ impl Scan {
     }
 }
 
-pub fn scan(sources: &[PathBuf]) -> Scan {
+/// Bị huỷ thì trả về phần đã quét; nơi gọi phải tự xem `cancel`.
+pub fn scan(sources: &[PathBuf], cancel: &AtomicBool) -> Scan {
     let mut out = Scan::default();
     for source in sources {
         match fs::symlink_metadata(source) {
-            Ok(m) if m.is_dir() => out.walk(source, rel_base(source)),
+            Ok(m) if m.is_dir() => out.walk(source, rel_base(source), cancel),
             Ok(m) if m.is_symlink() => out.errors.push(FileError {
                 path: crate::show(source),
                 message:

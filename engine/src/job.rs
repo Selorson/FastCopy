@@ -3,7 +3,7 @@
 use crate::{
     copy_file::{CopyError, Ctx, Transfer, copy_one},
     message,
-    plan::{check, plan},
+    plan::{check, crosses_volume, plan},
     scan::scan,
     types::*,
     win::{self, AwakeGuard},
@@ -41,33 +41,47 @@ pub fn strategy(src: &DiskInfo, dst: &DiskInfo) -> (Transfer, usize) {
     }
 }
 
+/// Lỗi là trạng thái kết thúc của đợt chép.
 fn make_plan(
     sources: &[PathBuf],
     dest: &Path,
     policy: ConflictPolicy,
-) -> Result<(Plan, DiskInfo), String> {
+    cancel: &AtomicBool,
+) -> Result<(Plan, DiskInfo), Status> {
+    let stopped = |reason| Status::Stopped { reason };
     if sources.is_empty() {
-        return Err(Problem::NoSource.to_string());
+        return Err(stopped(Problem::NoSource.to_string()));
     }
-    let disk = win::disk_info(dest).map_err(|e| message(&e))?;
-    let plan = plan(scan(sources), dest, policy);
+    let disk = win::disk_info(dest).map_err(|e| stopped(message(&e)))?;
+    let plan = plan(scan(sources, cancel), dest, policy, cancel);
+    if cancel.load(Relaxed) {
+        return Err(Status::Cancelled);
+    }
     match check(sources, dest, &plan, &disk) {
-        Some(p) => Err(p.to_string()),
+        Some(p) => Err(stopped(p.to_string())),
         None => Ok((plan, disk)),
     }
 }
 
 /// Mọi đường dẫn suy ra sau đó đều giữ nguyên dạng `\\?\` này.
-fn verbatim(sources: &[PathBuf], dest: &Path) -> Result<(Vec<PathBuf>, PathBuf), String> {
+fn verbatim(sources: &[PathBuf], dest: &Path) -> Result<(Vec<PathBuf>, PathBuf), Status> {
     let sources: std::io::Result<Vec<_>> = sources.iter().map(|s| win::verbatim(s)).collect();
     sources
         .and_then(|s| Ok((s, win::verbatim(dest)?)))
-        .map_err(|e| message(&e))
+        .map_err(|e| Status::Stopped {
+            reason: message(&e),
+        })
 }
 
 pub fn prepare(sources: &[PathBuf], dest: &Path) -> Preview {
-    let planned = verbatim(sources, dest)
-        .and_then(|(sources, dest)| make_plan(&sources, &dest, ConflictPolicy::KeepBoth));
+    let planned = verbatim(sources, dest).and_then(|(sources, dest)| {
+        make_plan(
+            &sources,
+            &dest,
+            ConflictPolicy::KeepBoth,
+            &AtomicBool::new(false),
+        )
+    });
     match planned {
         Ok((p, _)) => Preview {
             files: p.copies.len() as u64,
@@ -78,10 +92,11 @@ pub fn prepare(sources: &[PathBuf], dest: &Path) -> Preview {
             errors: p.errors.len() as u64,
             problem: None,
         },
-        Err(reason) => Preview {
+        Err(Status::Stopped { reason }) => Preview {
             problem: Some(reason),
             ..Default::default()
         },
+        Err(_) => Preview::default(),
     }
 }
 
@@ -211,7 +226,7 @@ impl Job<'_> {
                 "Dữ liệu ghi xuống ổ đích bị sai, đã thử lại một lần. Ổ đích có thể đang hỏng."
                     .into(),
             ),
-            Err(CopyError::Io(e)) => {
+            Err(CopyError::Io(e) | CopyError::Dest(e)) => {
                 if let Some(reason) = self.fatal_reason(&p.item.src, e) {
                     lock(&self.outcome).fatal.get_or_insert(reason);
                 }
@@ -228,7 +243,10 @@ impl Job<'_> {
                 }
                 Some(message) => {
                     o.errors.push(FileError {
-                        path: crate::show(&p.item.src),
+                        path: crate::show(match &result {
+                            Err(CopyError::Dest(_)) => &p.dst,
+                            _ => &p.item.src,
+                        }),
                         message,
                     });
                 }
@@ -322,13 +340,13 @@ pub fn run(
         elapsed_ms: 0,
     };
     let planned = verbatim(sources, dest).and_then(|(sources, dest)| {
-        let (plan, disk) = make_plan(&sources, &dest, opt.conflict)?;
+        let (plan, disk) = make_plan(&sources, &dest, opt.conflict, cancel)?;
         Ok((plan, disk, dest))
     });
     let (plan, disk, dest) = match planned {
         Ok(x) => x,
-        Err(reason) => {
-            report.status = Status::Stopped { reason };
+        Err(status) => {
+            report.status = status;
             return report;
         }
     };
@@ -336,7 +354,7 @@ pub fn run(
     let job = Job {
         dest: &dest,
         verify: opt.verify,
-        durable_rename: disk.fs != "NTFS",
+        durable_rename: disk.fs != "NTFS" || crosses_volume(&plan, &dest),
         cancel,
         on_progress,
         work_total: work_of(plan.bytes, opt.verify),
@@ -355,7 +373,7 @@ pub fn run(
     };
     job.update(true, |_| {});
 
-    for dir in std::iter::once(&dest).chain(&plan.dirs) {
+    for dir in std::iter::once(&dest).chain(plan.dirs.iter().map(|d| &d.dst)) {
         if let Err(e) = fs::create_dir_all(dir) {
             let mut o = lock(&job.outcome);
             o.fatal = o.fatal.take().or(job.fatal_reason(&dest, &e));
@@ -378,6 +396,10 @@ pub fn run(
         job.run_group(copies, how);
     }
     job.finish();
+    // Sau cùng, vì mỗi file thêm vào đều đổi ngày sửa của thư mục. Không đặt được thì dữ liệu vẫn đủ.
+    for d in &plan.dirs {
+        let _ = win::copy_dir_times(&d.src, &d.dst, d.real.is_none());
+    }
     job.update(true, |_| {});
 
     let o = job.outcome.into_inner().unwrap_or_else(|e| e.into_inner());

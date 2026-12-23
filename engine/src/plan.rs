@@ -1,12 +1,16 @@
 //! So nguồn với đích, xử lý trùng tên và chặn những đợt chép không thể an toàn.
 
-use crate::{types::*, win};
+use crate::{copy_file::MAX_NAME, types::*, win};
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     fs, io,
-    os::windows::fs::MetadataExt,
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::MetadataExt,
+    },
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
 };
 
 /// FAT/exFAT làm tròn giờ sửa tới 2 giây; FILETIME tính bằng 100 ns.
@@ -50,13 +54,25 @@ fn is_identical(item: &Item, dst: &Path) -> io::Result<bool> {
         && s.last_write_time().abs_diff(d.last_write_time()) <= TIME_SLACK)
 }
 
-fn numbered(dst: &Path, n: u32) -> PathBuf {
-    let mut name: OsString = dst.file_stem().unwrap_or(OsStr::new("")).into();
-    name.push(format!(" ({n})"));
-    if let Some(ext) = dst.extension() {
-        name.push(".");
-        name.push(ext);
+/// Cắt theo đơn vị UTF-16 vì giới hạn tên của Windows tính như vậy, không cắt đôi một ký tự.
+fn shorten(name: &OsStr, max: usize) -> OsString {
+    let mut units: Vec<u16> = name.encode_wide().collect();
+    if units.len() > max {
+        units.truncate(max);
+        units.pop_if(|u| (0xD800..0xDC00).contains(u));
     }
+    OsString::from_wide(&units)
+}
+
+fn numbered(dst: &Path, n: u32) -> PathBuf {
+    let mut tail = OsString::from(format!(" ({n})"));
+    if let Some(ext) = dst.extension() {
+        tail.push(".");
+        tail.push(ext);
+    }
+    let room = MAX_NAME.saturating_sub(tail.encode_wide().count());
+    let mut name = shorten(dst.file_stem().unwrap_or_default(), room);
+    name.push(tail);
     dst.with_file_name(name)
 }
 
@@ -128,16 +144,28 @@ fn decide(
     }
 }
 
-pub fn plan(scan: Scan, dest: &Path, policy: ConflictPolicy) -> Plan {
+/// Bị huỷ thì trả về kế hoạch dở; nơi gọi phải tự xem `cancel`.
+pub fn plan(scan: Scan, dest: &Path, policy: ConflictPolicy, cancel: &AtomicBool) -> Plan {
+    let live = || !cancel.load(Relaxed);
+    let planned_dir = |(src, rel): (PathBuf, PathBuf)| {
+        let dst = dest.join(rel);
+        let real = dst.exists().then(|| canonical(&dst));
+        PlannedDir { src, dst, real }
+    };
     let mut out = Plan {
-        dirs: scan.dirs.iter().map(|d| dest.join(d)).collect(),
+        dirs: scan
+            .dirs
+            .into_iter()
+            .take_while(|_| live())
+            .map(planned_dir)
+            .collect(),
         ignored: scan.ignored,
         errors: scan.errors,
         ..Default::default()
     };
     let mut taken = HashSet::new();
     let mut existing = DestNames::default();
-    for item in scan.files {
+    for item in scan.files.into_iter().take_while(|_| live()) {
         let (verdict, conflict) =
             decide(&item, dest.join(&item.rel), policy, &taken, &mut existing);
         out.conflicts += conflict as u64;
@@ -180,6 +208,14 @@ fn canonical(p: &Path) -> PathBuf {
     PathBuf::from(key(&real))
 }
 
+/// Có thư mục con ở đích là lối tắt sang ổ khác hay không.
+pub fn crosses_volume(plan: &Plan, dest: &Path) -> bool {
+    let dest = canonical(dest);
+    let real = plan.dirs.iter().filter_map(|d| d.real.as_ref());
+    real.into_iter()
+        .any(|d| d.components().next() != dest.components().next())
+}
+
 /// Chỗ trống cần nhất tại một thời điểm: file cũ chỉ được thay sau khi file mới đã ghi xong.
 fn peak_space(copies: &[PlannedCopy]) -> u64 {
     let (mut used, mut peak) = (0i128, 0i128);
@@ -219,19 +255,19 @@ pub fn check(sources: &[PathBuf], dest: &Path, plan: &Plan, disk: &DiskInfo) -> 
     }
     // Đích nằm ngoài nguồn vẫn chưa đủ: chép "T\Anh\Anh" vào "T" sẽ ghi vào "T\Anh", và nếu bên trong
     // còn một "Anh" nữa thì ghi thẳng vào nguồn. Thư mục chưa tồn tại không thể nằm trong nguồn.
-    for dir in plan.dirs.iter().filter(|d| d.exists()) {
-        let real = canonical(dir);
+    for dir in &plan.dirs {
+        let Some(real) = &dir.real else { continue };
         let touches = |(source, is_dir): &(PathBuf, bool)| {
             // Nguồn là file lẻ: chặn cả thư mục chứa nó, rộng hơn mức cần nhưng chắc chắn.
             if *is_dir {
                 real.starts_with(source)
             } else {
-                source.parent() == Some(&real)
+                source.parent() == Some(real)
             }
         };
         if real_sources.iter().any(touches) {
             return Some(Problem::WouldTouchSource {
-                path: crate::show(dir),
+                path: crate::show(&dir.dst),
             });
         }
     }
