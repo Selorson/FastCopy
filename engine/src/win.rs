@@ -241,9 +241,14 @@ fn attributes(p: &Path) -> Option<u32> {
 }
 
 /// Đưa file tạm sang tên thật. Lỗi thì file cũ ở `dst` còn nguyên.
-pub fn publish(tmp: &Path, dst: &Path, replace: bool) -> io::Result<()> {
+/// `durable` ép việc đổi tên xuống đĩa ngay; nếu không thì cuối đợt phải gọi `sync_volume`.
+pub fn publish(tmp: &Path, dst: &Path, replace: bool, durable: bool) -> io::Result<()> {
     let (from, to) = (extended(tmp)?, extended(dst)?);
-    let mut flags = MOVEFILE_WRITE_THROUGH;
+    let mut flags = if durable {
+        MOVEFILE_WRITE_THROUGH
+    } else {
+        MOVE_FILE_FLAGS(0)
+    };
     let mut restore = None;
     if replace {
         flags |= MOVEFILE_REPLACE_EXISTING;
@@ -259,6 +264,15 @@ pub fn publish(tmp: &Path, dst: &Path, replace: bool) -> io::Result<()> {
         let _ = set_attributes(dst, a);
     }
     moved.map_err(os_err)
+}
+
+/// Ép nhật ký NTFS xuống đĩa. Nhật ký ghi theo thứ tự, nên mọi lần đổi tên trước đó cũng được giữ.
+pub fn sync_volume(dir: &Path) -> io::Result<()> {
+    let probe = dir.join(format!("fastcopy.{}", crate::scan::PART_EXT));
+    let f = RawFile::create(&probe, false)?;
+    let synced = f.write_all(&[0]).and_then(|()| f.flush());
+    drop(f);
+    synced.and(std::fs::remove_file(&probe))
 }
 
 /// Lỗi khiến cả đợt không thể tiếp tục: ổ biến mất, đầy, hoặc bị khoá ghi.

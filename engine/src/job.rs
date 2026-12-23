@@ -24,32 +24,21 @@ use std::{
 const EMIT_EVERY: Duration = Duration::from_millis(100);
 const SPEED_WINDOW: Duration = Duration::from_secs(3);
 
-/// Các con số có thể thử khi đo; app luôn dùng giá trị mặc định.
-#[derive(Debug, Clone, Copy)]
-pub struct Tuning {
-    pub workers: Option<usize>,
-    pub small_limit: u64,
-}
+/// Các con số dưới đây chốt từ phép đo trên máy thật, xem bảng trong bản thiết kế.
+const SMALL_LIMIT: u64 = 1 << 20;
+/// Nhiều yêu cầu cùng lúc cho ổ tự sắp thứ tự, có lợi cả khi nguồn là HDD.
+const SMALL_WORKERS: usize = 32;
+/// Từ `SMALL_LIMIT` tới đây: vẫn đọc cả file vào RAM nhưng ít luồng hơn.
+pub const MEDIUM_LIMIT: u64 = 16 << 20;
 
-impl Default for Tuning {
-    fn default() -> Self {
-        Self {
-            workers: None,
-            small_limit: 1 << 20,
-        }
-    }
-}
-
-/// Cách chép file lớn và số file nhỏ chép cùng lúc.
+/// Cách chép file lớn và số file vừa chép cùng lúc.
 pub fn strategy(src: &DiskInfo, dst: &DiskInfo) -> (Transfer, usize) {
     let same_disk = src.disks.iter().any(|d| dst.disks.contains(d));
     if same_disk && src.kind == DriveKind::Hdd {
-        return (Transfer::Alternate, 1);
+        (Transfer::Alternate, 1)
+    } else {
+        (Transfer::Parallel, 4)
     }
-    (
-        Transfer::Parallel,
-        if src.kind == DriveKind::Ssd { 32 } else { 4 },
-    )
 }
 
 fn make_plan(
@@ -96,6 +85,7 @@ struct Meter {
 struct Job<'a> {
     dest: &'a Path,
     verify: bool,
+    durable_rename: bool,
     cancel: &'a AtomicBool,
     on_progress: &'a (dyn Fn(Progress) + Sync),
     work_total: u64,
@@ -188,6 +178,7 @@ impl Job<'_> {
         };
         let ctx = Ctx {
             verify: self.verify,
+            durable_rename: self.durable_rename,
             cancel: self.cancel,
             work: &work,
             hook: None,
@@ -237,13 +228,12 @@ impl Job<'_> {
         });
     }
 
-    fn run_group(&self, copies: &[PlannedCopy], transfer: Transfer, workers: usize, limit: u64) {
-        let (small, large): (Vec<_>, Vec<_>) = copies.iter().partition(|c| c.item.size < limit);
+    fn run_pool(&self, copies: &[&PlannedCopy], workers: usize) {
         let next = AtomicUsize::new(0);
         thread::scope(|s| {
-            for _ in 0..workers.min(small.len()) {
+            for _ in 0..workers.min(copies.len()) {
                 s.spawn(|| {
-                    while let Some(p) = small.get(next.fetch_add(1, Relaxed)) {
+                    while let Some(p) = copies.get(next.fetch_add(1, Relaxed)) {
                         if !self.may_continue() {
                             break;
                         }
@@ -252,11 +242,42 @@ impl Job<'_> {
                 });
             }
         });
+    }
+
+    fn run_group(
+        &self,
+        copies: &[PlannedCopy],
+        (large_transfer, medium_workers): (Transfer, usize),
+    ) {
+        let (mut small, mut medium, mut large) = (vec![], vec![], vec![]);
+        for c in copies {
+            match c.item.size {
+                ..SMALL_LIMIT => small.push(c),
+                SMALL_LIMIT..MEDIUM_LIMIT => medium.push(c),
+                _ => large.push(c),
+            }
+        }
+        self.run_pool(&small, SMALL_WORKERS);
+        self.run_pool(&medium, medium_workers);
         for p in large {
             if !self.may_continue() {
                 break;
             }
-            self.copy(p, transfer);
+            self.copy(p, large_transfer);
+        }
+    }
+
+    /// Chỉ được báo xong khi các lần đổi tên cũng đã nằm trên đĩa.
+    fn finish(&self) {
+        let copied = lock(&self.outcome).copied;
+        if copied == 0 || self.durable_rename {
+            return;
+        }
+        if let Err(e) = win::sync_volume(self.dest) {
+            let reason = self
+                .fatal_reason(self.dest, &e)
+                .unwrap_or_else(|| message(&e));
+            lock(&self.outcome).fatal.get_or_insert(reason);
         }
     }
 }
@@ -271,17 +292,6 @@ pub fn run(
     opt: &Options,
     cancel: &AtomicBool,
     on_progress: &(dyn Fn(Progress) + Sync),
-) -> Report {
-    run_tuned(sources, dest, opt, cancel, on_progress, Tuning::default())
-}
-
-pub fn run_tuned(
-    sources: &[PathBuf],
-    dest: &Path,
-    opt: &Options,
-    cancel: &AtomicBool,
-    on_progress: &(dyn Fn(Progress) + Sync),
-    tuning: Tuning,
 ) -> Report {
     let start = Instant::now();
     let _awake = AwakeGuard::new();
@@ -308,6 +318,7 @@ pub fn run_tuned(
     let job = Job {
         dest,
         verify: opt.verify,
+        durable_rename: disk.fs != "NTFS",
         cancel,
         on_progress,
         work_total: work_of(plan.bytes, opt.verify),
@@ -344,15 +355,11 @@ pub fn run_tuned(
         groups.entry(root.unwrap_or_default()).or_default().push(c);
     }
     for copies in groups.values() {
-        let (transfer, workers) = win::disk_info(&copies[0].item.src)
+        let how = win::disk_info(&copies[0].item.src)
             .map_or((Transfer::Parallel, 1), |src| strategy(&src, &disk));
-        job.run_group(
-            copies,
-            transfer,
-            tuning.workers.unwrap_or(workers),
-            tuning.small_limit,
-        );
+        job.run_group(copies, how);
     }
+    job.finish();
     job.update(true, |_| {});
 
     let o = job.outcome.into_inner().unwrap_or_else(|e| e.into_inner());

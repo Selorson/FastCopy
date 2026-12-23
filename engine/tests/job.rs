@@ -1,6 +1,6 @@
 use engine::{
     copy_file::Transfer,
-    job::{prepare, run, strategy},
+    job::{MEDIUM_LIMIT, prepare, run, strategy},
     types::*,
 };
 use std::{
@@ -14,6 +14,7 @@ use std::{
     time::Instant,
 };
 
+const MB: usize = 1 << 20;
 const VERIFIED: Options = Options {
     verify: true,
     conflict: ConflictPolicy::KeepBoth,
@@ -106,9 +107,9 @@ fn strategy_table() {
     };
     use DriveKind::*;
     assert_eq!(strategy(&d(0, Hdd), &d(0, Hdd)), (Transfer::Alternate, 1));
-    assert_eq!(strategy(&d(1, Ssd), &d(0, Hdd)), (Transfer::Parallel, 32));
+    assert_eq!(strategy(&d(1, Ssd), &d(0, Hdd)), (Transfer::Parallel, 4));
     assert_eq!(strategy(&d(0, Hdd), &d(1, Ssd)), (Transfer::Parallel, 4));
-    assert_eq!(strategy(&d(1, Ssd), &d(1, Ssd)), (Transfer::Parallel, 32));
+    assert_eq!(strategy(&d(1, Ssd), &d(1, Ssd)), (Transfer::Parallel, 4));
 }
 
 #[test]
@@ -234,4 +235,18 @@ fn problem_text_is_readable() {
     }
     .to_string();
     assert_eq!(text, "Ổ đích không đủ chỗ: cần 1,5 GB, còn trống 0 B.");
+}
+
+#[test]
+fn size_boundaries_roundtrip() {
+    let t = T::new();
+    for size in [MB - 1, MB, MEDIUM_LIMIT as usize - 1, MEDIUM_LIMIT as usize] {
+        fs::write(t.src().join(format!("{size}.bin")), vec![7u8; size]).unwrap();
+    }
+    let r = t.run();
+    assert_eq!(
+        (r.status.clone(), r.copied, r.errors.len()),
+        (Status::Done, 4, 0)
+    );
+    assert_same_tree(&t.src(), &t.dst().join("Nguồn"));
 }

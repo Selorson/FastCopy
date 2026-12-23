@@ -73,6 +73,7 @@ impl T {
             t,
             &Ctx {
                 verify,
+                durable_rename: false,
                 cancel,
                 work: &work,
                 hook,

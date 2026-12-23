@@ -20,8 +20,8 @@ use std::{
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 const MB: usize = 1 << 20;
-const BLOCK: usize = MB;
-const BLOCKS: usize = 32;
+const BLOCK: usize = 4 * MB;
+const BLOCKS: usize = 8;
 /// Khối đọc trước khi quay sang ghi, để đầu đọc HDD ít phải chạy qua lại.
 const ALTERNATE: usize = 256 * MB;
 /// Mỗi lần đọc/ghi trong khối trên, để Huỷ có tác dụng ngay.
@@ -52,6 +52,8 @@ pub type Hook<'a> = &'a (dyn Fn(Stage, &Path) + Sync);
 
 pub struct Ctx<'a> {
     pub verify: bool,
+    /// Ép từng lần đổi tên xuống đĩa; chỉ tắt khi cuối đợt có `sync_volume`.
+    pub durable_rename: bool,
     pub cancel: &'a AtomicBool,
     /// Nhận số byte vừa làm xong; âm khi phải làm lại.
     pub work: &'a (dyn Fn(i64) + Sync),
@@ -255,7 +257,7 @@ impl Attempt<'_> {
         let attrs = before.file_attributes() & KEPT_ATTRS;
         win::set_attributes(tmp, if attrs == 0 { ATTR_NORMAL } else { attrs })?;
         self.live()?;
-        win::publish(tmp, &p.dst, p.replace)?;
+        win::publish(tmp, &p.dst, p.replace, self.ctx.durable_rename)?;
         Ok(())
     }
 }

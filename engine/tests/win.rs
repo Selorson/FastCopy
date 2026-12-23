@@ -49,7 +49,7 @@ fn publish_without_replace_keeps_existing() {
     let (tmp, dst) = (dir.path().join("t"), dir.path().join("d"));
     fs::write(&tmp, "moi").unwrap();
     fs::write(&dst, "cu").unwrap();
-    assert!(win::publish(&tmp, &dst, false).is_err());
+    assert!(win::publish(&tmp, &dst, false, false).is_err());
     assert_eq!(fs::read(&dst).unwrap(), b"cu");
     assert_eq!(fs::read(&tmp).unwrap(), b"moi");
 }
@@ -61,7 +61,7 @@ fn publish_replaces_readonly() {
     fs::write(&tmp, "moi").unwrap();
     fs::write(&dst, "cu").unwrap();
     set_readonly(&dst, true);
-    win::publish(&tmp, &dst, true).unwrap();
+    win::publish(&tmp, &dst, true, true).unwrap();
     assert_eq!(fs::read(&dst).unwrap(), b"moi");
     assert!(!tmp.exists());
 }
@@ -79,7 +79,7 @@ fn publish_failure_restores_readonly() {
         .share_mode(1)
         .open(&dst)
         .unwrap();
-    assert!(win::publish(&tmp, &dst, true).is_err());
+    assert!(win::publish(&tmp, &dst, true, false).is_err());
     drop(held);
     assert_eq!(fs::read(&dst).unwrap(), b"cu");
     assert!(fs::metadata(&dst).unwrap().permissions().readonly());
@@ -104,4 +104,12 @@ fn fatal_codes() {
     for c in [5, 32] {
         assert!(!win::is_fatal(&io::Error::from_raw_os_error(c)), "{c}");
     }
+}
+
+#[test]
+fn sync_volume_leaves_nothing_and_reports_missing_drive() {
+    let dir = tempfile::tempdir().unwrap();
+    win::sync_volume(dir.path()).unwrap();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(win::sync_volume(&dir.path().join("khong co")).is_err());
 }
