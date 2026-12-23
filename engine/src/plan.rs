@@ -1,0 +1,190 @@
+//! So nguồn với đích, xử lý trùng tên và chặn những đợt chép không thể an toàn.
+
+use crate::{types::*, win};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
+    fs, io,
+    os::windows::fs::MetadataExt,
+    path::{Path, PathBuf},
+};
+
+/// FAT/exFAT làm tròn giờ sửa tới 2 giây; FILETIME tính bằng 100 ns.
+const TIME_SLACK: u64 = 2 * 10_000_000;
+const FAT32_LIMIT: u64 = 1 << 32;
+
+fn key(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
+}
+
+/// Nhớ tên có sẵn trong từng thư mục đích để không phải hỏi ổ đĩa cho từng file.
+#[derive(Default)]
+struct DestNames(HashMap<PathBuf, HashSet<String>>);
+
+impl DestNames {
+    fn contains(&mut self, p: &Path) -> bool {
+        let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { return false };
+        self.0
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| {
+                fs::read_dir(dir).map_or(HashSet::new(), |entries| {
+                    entries.flatten().map(|e| key(Path::new(&e.file_name()))).collect()
+                })
+            })
+            .contains(&key(Path::new(name)))
+    }
+}
+
+/// Đọc lại cả hai đầu từ file thật: số liệu khi liệt kê thư mục có thể đã cũ,
+/// mà kết luận "giống" sai thì file sẽ không được chép.
+fn is_identical(item: &Item, dst: &Path) -> io::Result<bool> {
+    let (s, d) = (fs::metadata(&item.src)?, fs::metadata(dst)?);
+    Ok(d.is_file()
+        && s.len() == d.len()
+        && s.last_write_time().abs_diff(d.last_write_time()) <= TIME_SLACK)
+}
+
+fn numbered(dst: &Path, n: u32) -> PathBuf {
+    let mut name: OsString = dst.file_stem().unwrap_or(OsStr::new("")).into();
+    name.push(format!(" ({n})"));
+    if let Some(ext) = dst.extension() {
+        name.push(".");
+        name.push(ext);
+    }
+    dst.with_file_name(name)
+}
+
+enum Verdict {
+    Copy { dst: PathBuf, replace: bool },
+    Identical { dst: PathBuf },
+    SkippedConflict,
+    Blocked,
+}
+
+/// Trả về cách xử lý một file, kèm cờ "trùng tên mà khác với file có sẵn ở đích".
+fn decide(
+    item: &Item,
+    wanted: PathBuf,
+    policy: ConflictPolicy,
+    taken: &HashSet<String>,
+    existing: &mut DestNames,
+) -> (Verdict, bool) {
+    // Hai nguồn trùng tên nhau: luôn đánh số, không bao giờ đè lên nhau.
+    let claimed = taken.contains(&key(&wanted));
+    if !claimed {
+        if !existing.contains(&wanted) {
+            return (Verdict::Copy { dst: wanted, replace: false }, false);
+        }
+        if wanted.is_dir() {
+            return (Verdict::Blocked, false);
+        }
+        if is_identical(item, &wanted).unwrap_or(false) {
+            return (Verdict::Identical { dst: wanted }, false);
+        }
+        match policy {
+            ConflictPolicy::Overwrite => {
+                return (Verdict::Copy { dst: wanted, replace: true }, true);
+            }
+            ConflictPolicy::Skip => return (Verdict::SkippedConflict, true),
+            ConflictPolicy::KeepBoth => {}
+        }
+    }
+    let mut n = 2;
+    loop {
+        let dst = numbered(&wanted, n);
+        if !taken.contains(&key(&dst)) {
+            if !existing.contains(&dst) {
+                return (Verdict::Copy { dst, replace: false }, !claimed);
+            }
+            if is_identical(item, &dst).unwrap_or(false) {
+                return (Verdict::Identical { dst }, false);
+            }
+        }
+        n += 1;
+    }
+}
+
+pub fn plan(scan: Scan, dest: &Path, policy: ConflictPolicy) -> Plan {
+    let mut out = Plan {
+        dirs: scan.dirs.iter().map(|d| dest.join(d)).collect(),
+        ignored: scan.ignored,
+        errors: scan.errors,
+        ..Default::default()
+    };
+    let mut taken = HashSet::new();
+    let mut existing = DestNames::default();
+    for item in scan.files {
+        let (verdict, conflict) =
+            decide(&item, dest.join(&item.rel), policy, &taken, &mut existing);
+        out.conflicts += conflict as u64;
+        match verdict {
+            Verdict::Copy { dst, replace } => {
+                taken.insert(key(&dst));
+                out.bytes += item.size;
+                out.copies.push(PlannedCopy { item, dst, replace });
+            }
+            Verdict::Identical { dst } => {
+                taken.insert(key(&dst));
+                out.identical += 1;
+            }
+            Verdict::SkippedConflict => out.skipped_conflicts += 1,
+            Verdict::Blocked => out.errors.push(FileError {
+                path: item.src.display().to_string(),
+                message: "Ở đích đã có thư mục trùng tên với file này.".into(),
+            }),
+        }
+    }
+    out
+}
+
+/// Đường dẫn thật, chữ thường, để so sánh; phần chưa tồn tại được giữ nguyên.
+fn canonical(p: &Path) -> PathBuf {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let real = abs
+        .ancestors()
+        .find_map(|a| {
+            let rest = abs.strip_prefix(a).ok()?;
+            let base = fs::canonicalize(a).ok()?;
+            // join("") thêm dấu "\" ở cuối, làm lệch phép so sánh.
+            Some(if rest.as_os_str().is_empty() { base } else { base.join(rest) })
+        })
+        .unwrap_or(abs);
+    PathBuf::from(key(&real))
+}
+
+/// Chỗ trống cần nhất tại một thời điểm: file cũ chỉ được thay sau khi file mới đã ghi xong.
+fn peak_space(copies: &[PlannedCopy]) -> u64 {
+    let (mut used, mut peak) = (0i128, 0i128);
+    for c in copies {
+        peak = peak.max(used + c.item.size as i128);
+        let old = if c.replace { fs::metadata(&c.dst).map_or(0, |m| m.len()) } else { 0 };
+        used += c.item.size as i128 - old as i128;
+    }
+    peak as u64
+}
+
+pub fn check(sources: &[PathBuf], dest: &Path, plan: &Plan, disk: &DiskInfo) -> Option<Problem> {
+    if sources.is_empty() {
+        return Some(Problem::NoSource);
+    }
+    if disk.remote || sources.iter().any(|s| win::disk_info(s).is_ok_and(|d| d.remote)) {
+        return Some(Problem::NetworkDrive);
+    }
+    let dest = canonical(dest);
+    for source in sources.iter().map(|s| canonical(s)) {
+        // starts_with so theo từng thành phần: "H:\Anh2" không nằm trong "H:\Anh".
+        if dest.starts_with(&source) {
+            return Some(Problem::DestInsideSource);
+        }
+        if source.parent() == Some(&dest) {
+            return Some(Problem::SameFolder);
+        }
+    }
+    if disk.fs == "FAT32"
+        && let Some(c) = plan.copies.iter().find(|c| c.item.size >= FAT32_LIMIT)
+    {
+        return Some(Problem::TooBigForFat32 { path: c.item.src.display().to_string() });
+    }
+    let need = peak_space(&plan.copies);
+    (need > disk.free).then_some(Problem::NotEnoughSpace { need, free: disk.free })
+}
