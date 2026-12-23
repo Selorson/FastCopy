@@ -22,8 +22,6 @@ App Windows chép dữ liệu từ ổ này sang ổ kia. Mỗi file chỉ hiệ
 - File có sẵn ở đích được nhận ra bằng dung lượng và giờ sửa, không so nội dung.
 - Kiểm tra bỏ qua được cache của Windows, không bỏ qua được bộ đệm bên trong ổ đĩa.
 
-Lý do thiết kế và số đo tốc độ: [bản thiết kế](docs/superpowers/specs/2026-12-23-fastcopy-design.md).
-
 ## Build
 
 Cần Rust 1.94 trở lên (MSVC) và Node 22.13 trở lên.

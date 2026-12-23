@@ -25,7 +25,7 @@ use xxhash_rust::xxh3::xxh3_64;
 const EMIT_EVERY: Duration = Duration::from_millis(100);
 const SPEED_WINDOW: Duration = Duration::from_secs(3);
 
-/// Các con số dưới đây chốt từ phép đo trên máy thật, xem bảng trong bản thiết kế.
+/// Các con số dưới đây chốt từ phép đo trên máy thật bằng `bench/bench.py`.
 const SMALL_LIMIT: u64 = 1 << 20;
 /// Nhiều yêu cầu cùng lúc cho ổ tự sắp thứ tự, có lợi cả khi nguồn là HDD.
 const SMALL_WORKERS: usize = 32;

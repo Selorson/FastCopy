@@ -1,8 +1,6 @@
-/research/
 /target/
 /node_modules/
 /dist/
 /src-tauri/gen/
-/.superpowers/
 __pycache__/
 /*.exe
