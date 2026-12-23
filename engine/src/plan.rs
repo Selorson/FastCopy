@@ -16,6 +16,8 @@ use std::{
 /// FAT/exFAT làm tròn giờ sửa tới 2 giây; FILETIME tính bằng 100 ns.
 const TIME_SLACK: u64 = 2 * 10_000_000;
 const FAT32_LIMIT: u64 = 1 << 32;
+/// 02/01/1980 tính bằng FILETIME: FAT không lưu được ngày sớm hơn, dư một ngày cho múi giờ.
+pub(crate) const FAT_EPOCH: u64 = (11_644_473_600 + 3653 * 86_400) * 10_000_000;
 
 fn key(p: &Path) -> String {
     p.to_string_lossy().to_lowercase()
@@ -49,9 +51,11 @@ impl DestNames {
 fn is_identical(item: &Item, dst: &Path) -> io::Result<bool> {
     // symlink_metadata: link ở đích trỏ về nguồn không phải là một bản sao.
     let (s, d) = (fs::metadata(&item.src)?, fs::symlink_metadata(dst)?);
+    let same_time = |t: u64| t.abs_diff(d.last_write_time()) <= TIME_SLACK;
+    let modified = s.last_write_time();
     Ok(d.is_file()
         && s.len() == d.len()
-        && s.last_write_time().abs_diff(d.last_write_time()) <= TIME_SLACK)
+        && (same_time(modified) || (modified < FAT_EPOCH && same_time(FAT_EPOCH))))
 }
 
 /// Cắt theo đơn vị UTF-16 vì giới hạn tên của Windows tính như vậy, không cắt đôi một ký tự.
@@ -108,6 +112,14 @@ fn decide(
         }
         if is_identical(item, &wanted).unwrap_or(false) {
             return (Verdict::Identical { dst: wanted }, false);
+        }
+        // Lần trước đã giữ cả hai: bản của file này là bản đánh số, không được đè lên bản kia.
+        let kept = (2..)
+            .map(|n| numbered(&wanted, n))
+            .take_while(|d| existing.contains(d))
+            .find(|d| !taken.contains(&key(d)) && is_identical(item, d).unwrap_or(false));
+        if let Some(dst) = kept {
+            return (Verdict::Identical { dst }, false);
         }
         match policy {
             ConflictPolicy::Overwrite => {
@@ -202,7 +214,7 @@ pub fn plan(scan: Scan, dest: &Path, policy: ConflictPolicy, cancel: &AtomicBool
 }
 
 /// Đường dẫn thật, chữ thường, để so sánh; phần chưa tồn tại được giữ nguyên.
-fn canonical(p: &Path) -> PathBuf {
+pub(crate) fn canonical(p: &Path) -> PathBuf {
     let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let real = abs
         .ancestors()

@@ -128,15 +128,16 @@ test("start lỗi thì về màn chọn và báo", async () => {
   expect([job.view, job.error]).toEqual(["pick", "Đang chép, hãy đợi hoặc bấm Huỷ."]);
 });
 
-test("chạy lại dùng đúng nguồn, đích và lựa chọn trùng cũ", async () => {
+test("chạy lại giữ nguồn, đích, ô kiểm tra và hỏi lại nếu còn file trùng", async () => {
   answer.prepare = () => preview({ conflicts: 1 });
   job.verify = false;
   await job.begin();
   await job.choose("overwrite");
   await job.retry();
-  expect(starts()).toHaveLength(2);
+  expect([job.view, starts().length]).toEqual(["conflict", 1]);
+  await job.choose("skip");
   expect(starts()[1].args).toMatchObject({
-    sources: ["D:\\Ảnh"], dest: "F:\\Backup", options: { verify: false, conflict: "overwrite" },
+    sources: ["D:\\Ảnh"], dest: "F:\\Backup", options: { verify: false, conflict: "skip" },
   });
 });
 

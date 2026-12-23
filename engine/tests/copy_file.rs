@@ -295,3 +295,22 @@ fn padding_never_crosses_the_fat32_limit() {
         assert_eq!(pads_past_fat32(size), expected, "{size}");
     }
 }
+
+#[test]
+fn same_size_edit_during_copy_is_noticed() {
+    for t in ALL {
+        let c = setup(5000);
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+        let f = fs::File::options().write(true).open(&c.p.item.src).unwrap();
+        f.set_modified(old).unwrap();
+        drop(f);
+        let edit = |s: Stage, _: &Path| {
+            if s == Stage::AfterRead {
+                fs::write(&c.p.item.src, "y".repeat(5000)).unwrap();
+            }
+        };
+        let r = c.run(t, Some(&edit));
+        assert!(matches!(r, Err(CopyError::SourceChanged)), "{t:?} {r:?}");
+        assert!(c.dest_files().is_empty());
+    }
+}

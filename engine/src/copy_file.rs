@@ -1,6 +1,7 @@
 //! Chép an toàn một file: ghi ra file tạm, ép xuống đĩa, đọc lại từ đĩa, khớp mới đổi tên.
 
 use crate::{
+    plan::FAT_EPOCH,
     scan::PART_EXT,
     types::PlannedCopy,
     win::{self, ALIGN, AlignedBuf, RawFile},
@@ -246,6 +247,11 @@ impl Attempt<'_> {
         self.live()?;
         let before = fs::metadata(&p.item.src)?;
         let size = before.len();
+        // File phình to sau khi quét thì không đọc cả vào RAM được nữa.
+        let t = match t {
+            Transfer::Small if size > ALTERNATE as u64 => Transfer::Parallel,
+            t => t,
+        };
         let unbuffered = t != Transfer::Small;
         let src = RawFile::open_read(&p.item.src, unbuffered)?;
         remove_temp(tmp);
@@ -268,7 +274,13 @@ impl Attempt<'_> {
             return Err(CopyError::SourceChanged);
         }
         dest(dst.set_len(size))?;
-        dest(dst.set_times(before.creation_time(), before.last_write_time()))?;
+        let (created, modified) = (before.creation_time(), before.last_write_time());
+        dest(dst.set_times(created, modified).or_else(|e| {
+            if created.min(modified) >= FAT_EPOCH {
+                return Err(e);
+            }
+            dst.set_times(created.max(FAT_EPOCH), modified.max(FAT_EPOCH))
+        }))?;
         dest(dst.flush())?;
         drop(dst);
         self.hook(Stage::AfterFlush, tmp);

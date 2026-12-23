@@ -398,3 +398,17 @@ fn file_and_folder_of_the_same_name_both_arrive() {
     got.sort();
     assert_eq!(got, ["Anh (2)", "a.txt"]);
 }
+
+#[test]
+fn dates_before_1980_are_recognised_on_fat() {
+    // FAT không lưu được ngày trước 1980 nên bản ở đích mang ngày sớm nhất có thể.
+    let t = setup();
+    let day = |d: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(d * 86400);
+    let src = t.write("a.txt", "x");
+    let dst = t.write(r"dst\a.txt", "x");
+    set_mtime(&src, day(0));
+    set_mtime(&dst, day(3653));
+    assert_eq!(t.plan(&["a.txt"], ConflictPolicy::KeepBoth).identical, 1);
+    set_mtime(&dst, day(3000));
+    assert_eq!(t.plan(&["a.txt"], ConflictPolicy::KeepBoth).identical, 0);
+}

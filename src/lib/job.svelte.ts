@@ -25,7 +25,6 @@ export class JobStore {
   #destAsk = 0;
   #scan = 0;
   #busy = false;
-  #policy: ConflictPolicy = "keepBoth";
 
   get scanning() {
     return this.#preparing || this.#pending > 0;
@@ -152,8 +151,10 @@ export class JobStore {
     return this.#once(() => this.#run(policy));
   }
 
+  /** Xem trước lại từ đầu: đích có thể đã đổi, không được đè khi chưa hỏi. */
   retry() {
-    return this.#once(() => this.#run(this.#policy));
+    this.view = "pick";
+    return this.begin();
   }
 
   async cancel() {
@@ -187,7 +188,6 @@ export class JobStore {
   }
 
   async #run(conflict: ConflictPolicy) {
-    this.#policy = conflict;
     this.progress = null;
     this.cancelling = false;
     this.error = null;

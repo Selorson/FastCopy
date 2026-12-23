@@ -524,3 +524,70 @@ fn unknown_errors_have_no_bare_code() {
         );
     }
 }
+
+#[test]
+fn overwrite_only_touches_what_was_asked_about() {
+    // Hai thẻ nhớ trùng tên ảnh; lần đầu người dùng đã chọn giữ cả hai.
+    let t = T::new();
+    let (one, two) = (t.dir.path().join("1/DCIM"), t.dir.path().join("2/DCIM"));
+    for i in 0..5 {
+        put(one.join(format!("{i}.jpg")), &format!("thẻ 1 ảnh {i}"));
+        put(
+            two.join(format!("{i}.jpg")),
+            &format!("thẻ HAI, ảnh số {i}"),
+        );
+    }
+    go(&[one], &t.dst(), ConflictPolicy::KeepBoth);
+    go(
+        std::slice::from_ref(&two),
+        &t.dst(),
+        ConflictPolicy::KeepBoth,
+    );
+
+    put(t.dst().join("DCIM/ghi chú.txt"), "cũ");
+    put(two.join("ghi chú.txt"), "mới hơn");
+    assert_eq!(
+        engine::job::prepare(std::slice::from_ref(&two), &t.dst()).conflicts,
+        1
+    );
+    let r = go(&[two], &t.dst(), ConflictPolicy::Overwrite);
+    assert_eq!((r.copied, r.identical), (1, 5));
+    for i in 0..5 {
+        let kept = fs::read_to_string(t.dst().join(format!("DCIM/{i}.jpg"))).unwrap();
+        assert_eq!(kept, format!("thẻ 1 ảnh {i}"));
+    }
+}
+
+#[test]
+fn two_jobs_never_share_a_destination() {
+    let t = T::tree();
+    let inside = t.dst().join("Nguồn");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let seen = std::sync::Mutex::new(None);
+    let r = run(
+        &[t.src()],
+        &t.dst(),
+        &VERIFIED,
+        &AtomicBool::new(false),
+        &|_| {
+            let mut seen = seen.lock().unwrap();
+            if seen.is_none() {
+                *seen = Some(
+                    [&t.dst(), &inside, elsewhere.path()]
+                        .map(|d: &Path| go(&[t.src()], d, ConflictPolicy::KeepBoth).status),
+                );
+            }
+        },
+    );
+    assert_eq!(r.status, Status::Done);
+    let [same, nested, other] = seen.into_inner().unwrap().unwrap();
+    for s in [same, nested] {
+        assert!(
+            matches!(&s, Status::Stopped { reason } if reason.contains("FastCopy khác")),
+            "{s:?}"
+        );
+    }
+    assert_eq!(other, Status::Done);
+    // Xong thì khoá phải nhả.
+    assert_eq!(t.run().status, Status::Done);
+}

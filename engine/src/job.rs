@@ -3,7 +3,7 @@
 use crate::{
     copy_file::{CopyError, Ctx, Transfer, copy_one},
     message,
-    plan::{check, crosses_volume, plan, preview},
+    plan::{canonical, check, crosses_volume, plan, preview},
     scan::scan,
     types::*,
     win::{self, AwakeGuard},
@@ -20,6 +20,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use xxhash_rust::xxh3::xxh3_64;
 
 const EMIT_EVERY: Duration = Duration::from_millis(100);
 const SPEED_WINDOW: Duration = Duration::from_secs(3);
@@ -39,6 +40,42 @@ pub fn strategy(src: &DiskInfo, dst: &DiskInfo) -> (Transfer, usize) {
     } else {
         (Transfer::Parallel, 4)
     }
+}
+
+/// Hai cửa sổ cùng chép vào một chỗ sẽ xoá và đổi tên file tạm của nhau. Khoá tự nhả khi app tắt.
+/// Khoá riêng thư mục đích, khoá chung các thư mục cha: đích lồng nhau cũng bị chặn.
+fn claim(dest: &Path) -> Result<Vec<fs::File>, Status> {
+    let stopped = |reason| Status::Stopped { reason };
+    let failed = |e: std::io::Error| stopped(message(&e));
+    let locks = std::env::temp_dir().join("fastcopy-locks");
+    fs::create_dir_all(&locks).map_err(failed)?;
+    let dest = canonical(dest);
+    let mut held = vec![];
+    for dir in dest.ancestors() {
+        let name = xxh3_64(dir.to_string_lossy().to_lowercase().as_bytes());
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(locks.join(format!("{name:016x}")))
+            .map_err(failed)?;
+        let got = if dir == dest {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        match got {
+            Ok(()) => held.push(file),
+            Err(fs::TryLockError::Error(e)) => return Err(failed(e)),
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(stopped(
+                    "Một cửa sổ FastCopy khác đang chép vào đích này. Hãy đợi xong rồi chạy lại."
+                        .into(),
+                ));
+            }
+        }
+    }
+    Ok(held)
 }
 
 /// Lỗi là trạng thái kết thúc của đợt chép.
@@ -330,14 +367,16 @@ pub fn run(
         elapsed_ms: 0,
     };
     let planned = verbatim(sources, dest).and_then(|(sources, dest)| {
+        let claimed = claim(&dest)?;
         match make_plan(&sources, &dest, opt.conflict, cancel)? {
-            (plan, disk, None) => Ok((plan, disk, dest)),
+            (plan, disk, None) => Ok((plan, disk, dest, claimed)),
             (.., Some(p)) => Err(Status::Stopped {
                 reason: p.to_string(),
             }),
         }
     });
-    let (plan, disk, dest) = match planned {
+    // Giữ khoá tới hết hàm.
+    let (plan, disk, dest, _claimed) = match planned {
         Ok(x) => x,
         Err(status) => {
             report.status = status;
