@@ -8,7 +8,7 @@ pub mod win;
 /// Câu báo lỗi cho người dùng.
 pub fn message(e: &std::io::Error) -> String {
     match e.raw_os_error() {
-        Some(2 | 3) => "Không tìm thấy file.".into(),
+        Some(2 | 3) => "Không tìm thấy file hoặc thư mục.".into(),
         Some(5) => "Không có quyền truy cập.".into(),
         Some(19) => "Ổ đích đang bị khoá ghi.".into(),
         Some(23 | 1117) => "Ổ đĩa bị lỗi khi đọc hoặc ghi, có thể đang hỏng.".into(),
